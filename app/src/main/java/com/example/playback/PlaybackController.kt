@@ -17,6 +17,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
@@ -45,6 +46,38 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+enum class VideoOrientation { UNKNOWN, PORTRAIT, LANDSCAPE }
+
+fun resolveVideoOrientation(width: Int, height: Int, rotationDegrees: Int = 0): VideoOrientation {
+    if (width <= 0 || height <= 0) return VideoOrientation.UNKNOWN
+    val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
+    val swap = normalizedRotation == 90 || normalizedRotation == 270
+    val displayW = if (swap) height else width
+    val displayH = if (swap) width else height
+    return if (displayW > displayH) VideoOrientation.LANDSCAPE else VideoOrientation.PORTRAIT
+}
+
+/**
+ * Resolves true display dimensions from ExoPlayer's VideoSize without relying on
+ * deprecated VideoSize.unappliedRotationDegrees and without double-swapping when
+ * Media3 has already rotated the surface dimensions.
+ */
+fun resolveDisplayedVideoSize(
+    videoWidth: Int,
+    videoHeight: Int,
+    formatWidth: Int,
+    formatHeight: Int,
+    formatRotationDegrees: Int,
+): Pair<Int, Int> {
+    if (videoWidth <= 0 || videoHeight <= 0) return 0 to 0
+    val normalizedRotation = ((formatRotationDegrees % 360) + 360) % 360
+    val rotationSwaps = normalizedRotation == 90 || normalizedRotation == 270
+    val looksUnrotated = rotationSwaps &&
+        formatWidth > 0 && formatHeight > 0 &&
+        videoWidth == formatWidth && videoHeight == formatHeight
+    return if (looksUnrotated) videoHeight to videoWidth else videoWidth to videoHeight
+}
+
 data class PlaybackUiState(
     val currentItem: MediaItemEntity? = null,
     val queue: List<MediaItemEntity> = emptyList(),
@@ -72,6 +105,9 @@ data class PlaybackUiState(
     val volumeBoostPercent: Int = 100,
     val activeDecoderMode: DecoderMode = DecoderMode.HW,
     val decoderFallbackNotice: String? = null,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
+    val videoOrientation: VideoOrientation = VideoOrientation.UNKNOWN,
 )
 
 @OptIn(UnstableApi::class)
@@ -101,6 +137,11 @@ class PlaybackController(
     private var lastVideoDecoderHw: Boolean? = null
     private var lastAudioDecoderName: String = "—"
     private var droppedFramesCount: Int = 0
+    private var lastFormatWidth: Int = 0
+    private var lastFormatHeight: Int = 0
+    private var lastFormatRotationDegrees: Int = 0
+    private var lastSeekTargetMs: Long = 0L
+    private var lastSeekAtMs: Long = 0L
     private var onPlayerSwapped: ((ExoPlayer) -> Unit)? = null
     private var mediaControllerFuture: ListenableFuture<MediaController>? = null
 
@@ -155,6 +196,14 @@ class PlaybackController(
                 _state.update { it.copy(sleepTimerEndOfTrack = false, sleepTimerRemainingMs = null) }
             }
             droppedFramesCount = 0
+            lastFormatWidth = 0
+            lastFormatHeight = 0
+            lastFormatRotationDegrees = 0
+            val nextOrient = if (nextEntity != null && nextEntity.width > 0 && nextEntity.height > 0) {
+                resolveVideoOrientation(nextEntity.width, nextEntity.height)
+            } else {
+                VideoOrientation.UNKNOWN
+            }
             _state.update {
                 it.copy(
                     currentItem = nextEntity ?: it.currentItem,
@@ -162,9 +211,32 @@ class PlaybackController(
                     abLoopAMs = null,
                     abLoopBMs = null,
                     diagnostics = it.diagnostics.copy(droppedFrames = 0),
+                    videoWidth = nextEntity?.width ?: 0,
+                    videoHeight = nextEntity?.height ?: 0,
+                    videoOrientation = nextOrient,
                 )
             }
             refreshTracksAndDiagnostics()
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                val (displayW, displayH) = resolveDisplayedVideoSize(
+                    videoWidth = videoSize.width,
+                    videoHeight = videoSize.height,
+                    formatWidth = lastFormatWidth,
+                    formatHeight = lastFormatHeight,
+                    formatRotationDegrees = lastFormatRotationDegrees,
+                )
+                val orient = resolveVideoOrientation(displayW, displayH, 0)
+                _state.update {
+                    it.copy(
+                        videoWidth = displayW,
+                        videoHeight = displayH,
+                        videoOrientation = orient,
+                    )
+                }
+            }
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -235,6 +307,11 @@ class PlaybackController(
             format: Format,
             decoderReuseEvaluation: DecoderReuseEvaluation?,
         ) {
+            if (format.width > 0 && format.height > 0) {
+                lastFormatWidth = format.width
+                lastFormatHeight = format.height
+                lastFormatRotationDegrees = format.rotationDegrees
+            }
             refreshTracksAndDiagnostics()
         }
 
@@ -437,6 +514,17 @@ class PlaybackController(
             syncOffsets.audioDelayMs = currentSettings.defaultAudioDelayMs
         }
 
+        val initialOrient = if (!asAudioOnly && item.width > 0 && item.height > 0) {
+            resolveVideoOrientation(item.width, item.height)
+        } else {
+            VideoOrientation.UNKNOWN
+        }
+        lastFormatWidth = 0
+        lastFormatHeight = 0
+        lastFormatRotationDegrees = 0
+        lastSeekAtMs = 0L
+        lastSeekTargetMs = startPos
+
         _state.update {
             it.copy(
                 currentItem = item,
@@ -452,6 +540,9 @@ class PlaybackController(
                 abLoopBMs = null,
                 activeDecoderMode = initialMode,
                 decoderFallbackNotice = null,
+                videoWidth = item.width,
+                videoHeight = item.height,
+                videoOrientation = initialOrient,
             )
         }
         startProgressLoop()
@@ -470,13 +561,24 @@ class PlaybackController(
     }
 
     fun seekTo(positionMs: Long) {
-        val clamped = positionMs.coerceIn(0L, player.duration.coerceAtLeast(positionMs).coerceAtLeast(0L))
+        val seekParams = if (currentSettings.fastKeyframeSeek) {
+            SeekParameters.CLOSEST_SYNC
+        } else {
+            SeekParameters.EXACT
+        }
+        player.setSeekParameters(seekParams)
+        val dur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+        val clamped = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
+        lastSeekTargetMs = clamped
+        lastSeekAtMs = System.currentTimeMillis()
         player.seekTo(clamped)
         _state.update { it.copy(positionMs = clamped) }
     }
 
     fun seekBy(deltaMs: Long) {
-        seekTo(player.currentPosition + deltaMs)
+        val now = System.currentTimeMillis()
+        val basePos = if (now - lastSeekAtMs in 0..450L) lastSeekTargetMs else player.currentPosition.coerceAtLeast(0L)
+        seekTo(basePos + deltaMs)
     }
 
     /**
@@ -485,7 +587,14 @@ class PlaybackController(
     fun stepFrame(forward: Boolean) {
         if (player.isPlaying) player.pause()
         val delta = if (forward) 40L else -40L
-        seekTo(player.currentPosition + delta)
+        player.setSeekParameters(SeekParameters.EXACT)
+        val dur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+        val target = player.currentPosition + delta
+        val clamped = if (dur > 0L) target.coerceIn(0L, dur) else target.coerceAtLeast(0L)
+        lastSeekTargetMs = clamped
+        lastSeekAtMs = System.currentTimeMillis()
+        player.seekTo(clamped)
+        _state.update { it.copy(positionMs = clamped) }
     }
 
     fun setTemporaryBoostSpeed(active: Boolean, boostSpeed: Float) {
@@ -808,12 +917,29 @@ class PlaybackController(
             droppedFrames = droppedFramesCount,
         )
 
+        if (vf != null && vf.width > 0 && vf.height > 0) {
+            lastFormatWidth = vf.width
+            lastFormatHeight = vf.height
+            lastFormatRotationDegrees = vf.rotationDegrees
+        }
+        val resolvedOrient = if (vf != null && vf.width > 0 && vf.height > 0) {
+            resolveVideoOrientation(vf.width, vf.height, vf.rotationDegrees)
+        } else {
+            VideoOrientation.UNKNOWN
+        }
+        val swapFmt = vf != null && (((vf.rotationDegrees % 360) + 360) % 360 in setOf(90, 270))
+        val fmtW = if (vf != null && vf.width > 0) (if (swapFmt) vf.height else vf.width) else 0
+        val fmtH = if (vf != null && vf.height > 0) (if (swapFmt) vf.width else vf.height) else 0
+
         _state.update {
             it.copy(
                 audioTracks = audioList,
                 subtitleTracks = subList,
                 diagnostics = diag,
                 durationMs = player.duration.coerceAtLeast(it.durationMs).coerceAtLeast(0L),
+                videoWidth = if (it.videoWidth > 0) it.videoWidth else fmtW,
+                videoHeight = if (it.videoHeight > 0) it.videoHeight else fmtH,
+                videoOrientation = if (it.videoOrientation != VideoOrientation.UNKNOWN) it.videoOrientation else resolvedOrient,
             )
         }
     }

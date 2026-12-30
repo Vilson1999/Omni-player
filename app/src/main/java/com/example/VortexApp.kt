@@ -23,6 +23,8 @@ class VortexApp : Application() {
         private set
     lateinit var playbackController: PlaybackController
         private set
+    lateinit var mediaScanner: com.example.data.DeviceMediaScanner
+        private set
 
     @Volatile
     private var imageLoaderRef: ImageLoader? = null
@@ -37,6 +39,7 @@ class VortexApp : Application() {
         database = VortexDatabase.getInstance(this)
         repository = MediaRepository(this, database.vortexDao())
         settingsStore = SettingsStore(this)
+        mediaScanner = com.example.data.DeviceMediaScanner(this, database.vortexDao())
         com.example.playback.MediaNotificationHelper.ensureChannel(this)
         playbackController = PlaybackController(this, repository)
     }

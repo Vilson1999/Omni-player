@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -100,6 +101,7 @@ object PlayerFactory {
 
         val extractorsFactory = DefaultExtractorsFactory().apply {
             setConstantBitrateSeekingEnabled(true)
+            setConstantBitrateSeekingAlwaysEnabled(true)
             setMp3ExtractorFlags(
                 Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING or
                     Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING
@@ -136,30 +138,30 @@ object PlayerFactory {
         }
 
         val loadControl = if (isLite) {
-            // Lite mode: tight memory footprint tuned for 2–3 GB RAM devices
+            // Lite mode: tight memory footprint tuned for 2–3 GB RAM devices with instant local seek resume
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 5_000,
                     /* maxBufferMs = */ 15_000,
-                    /* bufferForPlaybackMs = */ 1_000,
-                    /* bufferForPlaybackAfterRebufferMs = */ 2_000,
+                    /* bufferForPlaybackMs = */ 250,
+                    /* bufferForPlaybackAfterRebufferMs = */ 500,
                 )
                 .setTargetBufferBytes(12 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
-                .setBackBuffer(0, false)
+                .setBackBuffer(5_000, true)
                 .build()
         } else {
-            // Normal mode: smooth 4K playback with a 48 MB RAM cap to prevent OOM on 3–4 GB devices
+            // Normal mode: smooth 4K playback with low seek latency and 15s back buffer for instant -10s skips
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 15_000,
                     /* maxBufferMs = */ 45_000,
-                    /* bufferForPlaybackMs = */ 1_500,
-                    /* bufferForPlaybackAfterRebufferMs = */ 3_000,
+                    /* bufferForPlaybackMs = */ 250,
+                    /* bufferForPlaybackAfterRebufferMs = */ 500,
                 )
                 .setTargetBufferBytes(48 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
-                .setBackBuffer(8_000, true)
+                .setBackBuffer(15_000, true)
                 .build()
         }
 
@@ -168,6 +170,12 @@ object PlayerFactory {
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        val seekParams = if (settings.fastKeyframeSeek) {
+            SeekParameters.CLOSEST_SYNC
+        } else {
+            SeekParameters.EXACT
+        }
+
         return ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setTrackSelector(trackSelector)
@@ -175,6 +183,7 @@ object PlayerFactory {
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
+            .setSeekParameters(seekParams)
             .build()
             .apply {
                 skipSilenceEnabled = settings.skipSilence

@@ -86,6 +86,11 @@ import com.example.data.ColorPalettePreset
 import com.example.data.ControlAnimationStyle
 import com.example.data.DecoderMode
 import com.example.data.DeviceRamProfile
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.MediaPermissionsHelper
 import com.example.data.PerformanceMode
 import com.example.data.SettingsBackupHelper
 import com.example.data.SubtitleColorPreset
@@ -100,6 +105,16 @@ import com.example.ui.components.InfoRow
 import com.example.ui.components.MediaNotificationSettingsContent
 import com.example.ui.theme.TechMonoStyle
 
+private val ENGINE_FOLDER_TITLE: String
+    get() = if (BuildConfig.CODEC_ENGINE == "nextlib") "Media3 + NextLib" else "Media3 + Jellyfin"
+
+private val ENGINE_FOLDER_SUBTITLE: String
+    get() = if (BuildConfig.CODEC_ENGINE == "nextlib") {
+        "Media3 ${BuildConfig.MEDIA3_VERSION} • NextLib FFmpeg, decoder & fallback"
+    } else {
+        "Media3 ${BuildConfig.MEDIA3_VERSION} • Jellyfin FFmpeg, decoder & fallback"
+    }
+
 enum class SettingsFolder(
     val title: String,
     val subtitle: String,
@@ -107,13 +122,21 @@ enum class SettingsFolder(
 ) {
     PERFORMANCE("Performance (Normal / Lite)", "2–3 GB RAM Lite mode vs 3 GB+ Normal mode", Icons.Rounded.Bolt),
     APPEARANCE("Themes & Colors", "M3 Expressive, UI blur, bottom bar & color palettes", Icons.Rounded.Palette),
-    PLAYER_UI("Player Interface", "Auto-hide, notifications, permissions & clock", Icons.Rounded.Tune),
-    VIDEO_DECODER("Video & Decoder", "HW+, FFmpeg, fast seek, speed, aspect ratio", Icons.Rounded.VideoSettings),
+    ENGINE_CODEC(
+        ENGINE_FOLDER_TITLE,
+        ENGINE_FOLDER_SUBTITLE,
+        Icons.Rounded.Memory,
+    ),
+    PLAYER_SCREEN(
+        "Player Screen",
+        "Controls, OSD, aspect ratio, speed, resume & notifications",
+        Icons.Rounded.VideoSettings,
+    ),
     GESTURES("Gestures & Controls", "Brightness, volume boost, seek & pinch zoom", Icons.Rounded.TouchApp),
     SUBTITLES("Subtitles & Captions", "Font size, color, shadow, opacity & delay", Icons.Rounded.Subtitles),
     AUDIO_EQ("Audio & Equalizer", "Offload, skip silence, loudness, BT sync & EQ", Icons.Rounded.GraphicEq),
     SECURITY_VAULT("Private Space & Security", "4-digit PIN, auto-lock, screenshot shield", Icons.Rounded.Security),
-    ABOUT_STORAGE("Backup, Storage & About", "Export/restore settings, cache & ABI info", Icons.Rounded.Info),
+    ABOUT_STORAGE("Storage, Permissions & About", "Auto-scan, hidden/.nomedia, backup & ABI info", Icons.Rounded.Info),
 }
 
 @Composable
@@ -135,6 +158,7 @@ fun SettingsScreen(
     onClearHistory: () -> Unit,
     onRemoveVaultPin: () -> Unit,
     onResetSettings: () -> Unit,
+    onScanStorage: (AppSettings?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showCodecList by remember { mutableStateOf(false) }
@@ -254,8 +278,8 @@ fun SettingsScreen(
                     val accent = when (folder) {
                         SettingsFolder.PERFORMANCE -> MaterialTheme.colorScheme.secondary
                         SettingsFolder.APPEARANCE -> MaterialTheme.colorScheme.primary
-                        SettingsFolder.PLAYER_UI -> MaterialTheme.colorScheme.secondary
-                        SettingsFolder.VIDEO_DECODER -> MaterialTheme.colorScheme.primary
+                        SettingsFolder.ENGINE_CODEC -> MaterialTheme.colorScheme.primary
+                        SettingsFolder.PLAYER_SCREEN -> MaterialTheme.colorScheme.secondary
                         SettingsFolder.GESTURES -> MaterialTheme.colorScheme.tertiary
                         SettingsFolder.SUBTITLES -> MaterialTheme.colorScheme.secondary
                         SettingsFolder.AUDIO_EQ -> MaterialTheme.colorScheme.primary
@@ -385,18 +409,10 @@ fun SettingsScreen(
                             }
                         }
                         item {
-                            SettingsSectionCard("Navigation & Animations") {
-                                ChipChoiceRow(
-                                    "Player Control Animation",
-                                    ControlAnimationStyle.entries,
-                                    settings.controlAnimationStyle,
-                                    { it.label },
-                                ) { anim ->
-                                    onUpdateSettings { it.copy(controlAnimationStyle = anim) }
-                                }
+                            SettingsSectionCard("Library Display") {
                                 SwitchSettingRow(
                                     title = "Grid Library View",
-                                    subtitle = "Show thumbnails in adaptive cinema grid",
+                                    subtitle = "Show folders & thumbnails in adaptive grid",
                                     checked = settings.gridView,
                                     onCheckedChange = { v -> onUpdateSettings { it.copy(gridView = v) } },
                                 )
@@ -406,58 +422,26 @@ fun SettingsScreen(
                                     checked = settings.showCodecBadges,
                                     onCheckedChange = { v -> onUpdateSettings { it.copy(showCodecBadges = v) } },
                                 )
-                                SwitchSettingRow(
-                                    title = "Show OSD Codec Strip in Player",
-                                    subtitle = "Show H.265 / AV1 / HW / SW pill inside top bar",
-                                    checked = settings.showOsdCodecStrip,
-                                    onCheckedChange = { v -> onUpdateSettings { it.copy(showOsdCodecStrip = v) } },
-                                )
                             }
                         }
                     }
 
-                    SettingsFolder.PLAYER_UI -> {
+                    SettingsFolder.ENGINE_CODEC -> {
                         item {
-                            SettingsSectionCard("MX Player Interface") {
-                                ChipChoiceRow(
-                                    "Auto-Hide Controls Delay",
-                                    listOf(2, 3, 4, 6, 10),
-                                    settings.controlsAutoHideSec,
-                                    { "${it}s" },
-                                ) { sec ->
-                                    onUpdateSettings { it.copy(controlsAutoHideSec = sec) }
-                                }
-                                SwitchSettingRow(
-                                    title = "Show Clock & Battery",
-                                    subtitle = "Display device time & battery level in top bar",
-                                    checked = settings.showClockAndBattery,
-                                    onCheckedChange = { v -> onUpdateSettings { it.copy(showClockAndBattery = v) } },
+                            SettingsSectionCard("$ENGINE_FOLDER_TITLE Status") {
+                                InfoRow("Engine Edition", ENGINE_FOLDER_TITLE)
+                                InfoRow("Media3 Version", BuildConfig.MEDIA3_VERSION)
+                                InfoRow("Codec Pack", CodecInspector.getCodecEngineLabel())
+                                InfoRow("Video Decoder", CodecInspector.getVideoDecoderSummary())
+                                InfoRow(
+                                    "FFmpeg Audio",
+                                    if (CodecInspector.isFfmpegExtensionAvailable()) CodecInspector.getFfmpegVersion() else "Unavailable",
                                 )
-                                SwitchSettingRow(
-                                    title = "Show Remaining Time (-mm:ss)",
-                                    subtitle = "Tap total duration in player to toggle anytime",
-                                    checked = settings.showRemainingTime,
-                                    onCheckedChange = { v -> onUpdateSettings { it.copy(showRemainingTime = v) } },
-                                )
-                                SwitchSettingRow(
-                                    title = "Frame-Step Buttons (-1 / +1 Frame)",
-                                    subtitle = "Show step arrows when paused for precise inspection",
-                                    checked = settings.showFrameStepButtons,
-                                    onCheckedChange = { v -> onUpdateSettings { it.copy(showFrameStepButtons = v) } },
-                                )
-                            }
-                        }
-                        item {
-                            SettingsSectionCard("Media Notifications & Permissions") {
-                                MediaNotificationSettingsContent()
-                            }
-                        }
-                    }
-
-                    SettingsFolder.VIDEO_DECODER -> {
-                        item {
-                            SettingsSectionCard("Hardware Acceleration & Decoder") {
                                 InfoRow("Auto Fallback Order", "HW → HW+SW → SW")
+                            }
+                        }
+                        item {
+                            SettingsSectionCard("Decoder & FFmpeg Options") {
                                 Text(
                                     "Both NextLib and Jellyfin builds always start with HW decoding first, then auto-switch to HW+SW, then SW if a format or decoder fails.",
                                     style = MaterialTheme.typography.bodySmall,
@@ -491,7 +475,7 @@ fun SettingsScreen(
                                 )
                                 SwitchSettingRow(
                                     title = "Fast Keyframe Seeking",
-                                    subtitle = "Snaps to nearest sync keyframe for instant 4K MKV scrubbing",
+                                    subtitle = "Recommended: snaps to nearest keyframe so video resumes immediately without freezing",
                                     checked = settings.fastKeyframeSeek,
                                     onCheckedChange = { v -> onUpdateSettings { it.copy(fastKeyframeSeek = v) } },
                                 )
@@ -503,6 +487,59 @@ fun SettingsScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text("Inspect Device Codecs & FFmpeg")
                                 }
+                            }
+                        }
+                    }
+
+                    SettingsFolder.PLAYER_SCREEN -> {
+                        item {
+                            SettingsSectionCard("Player Screen Interface & OSD") {
+                                ChipChoiceRow(
+                                    "Auto-Hide Controls Delay",
+                                    listOf(2, 3, 4, 6, 10),
+                                    settings.controlsAutoHideSec,
+                                    { "${it}s" },
+                                ) { sec ->
+                                    onUpdateSettings { it.copy(controlsAutoHideSec = sec) }
+                                }
+                                ChipChoiceRow(
+                                    "Control Animation Style",
+                                    ControlAnimationStyle.entries,
+                                    settings.controlAnimationStyle,
+                                    { it.label },
+                                ) { anim ->
+                                    onUpdateSettings { it.copy(controlAnimationStyle = anim) }
+                                }
+                                SwitchSettingRow(
+                                    title = "Show Clock & Battery",
+                                    subtitle = "Display device time & battery level in top bar",
+                                    checked = settings.showClockAndBattery,
+                                    onCheckedChange = { v -> onUpdateSettings { it.copy(showClockAndBattery = v) } },
+                                )
+                                SwitchSettingRow(
+                                    title = "Show Remaining Time (-mm:ss)",
+                                    subtitle = "Tap total duration in player to toggle anytime",
+                                    checked = settings.showRemainingTime,
+                                    onCheckedChange = { v -> onUpdateSettings { it.copy(showRemainingTime = v) } },
+                                )
+                                SwitchSettingRow(
+                                    title = "Frame-Step Buttons (-1 / +1 Frame)",
+                                    subtitle = "Show step arrows when paused for precise inspection",
+                                    checked = settings.showFrameStepButtons,
+                                    onCheckedChange = { v -> onUpdateSettings { it.copy(showFrameStepButtons = v) } },
+                                )
+                                SwitchSettingRow(
+                                    title = "Show OSD Codec Strip",
+                                    subtitle = "Show H.265 / AV1 / HW / SW pill inside top bar",
+                                    checked = settings.showOsdCodecStrip,
+                                    onCheckedChange = { v -> onUpdateSettings { it.copy(showOsdCodecStrip = v) } },
+                                )
+                                SwitchSettingRow(
+                                    title = "Keep Screen On",
+                                    subtitle = "Prevent sleep while watching videos",
+                                    checked = settings.keepScreenOn,
+                                    onCheckedChange = { v -> onUpdateSettings { it.copy(keepScreenOn = v) } },
+                                )
                             }
                         }
                         item {
@@ -531,11 +568,16 @@ fun SettingsScreen(
                                     onCheckedChange = { v -> onUpdateSettings { it.copy(autoPlayNext = v) } },
                                 )
                                 SwitchSettingRow(
-                                    title = "Keep Screen On",
-                                    subtitle = "Prevent sleep while watching videos",
-                                    checked = settings.keepScreenOn,
-                                    onCheckedChange = { v -> onUpdateSettings { it.copy(keepScreenOn = v) } },
+                                    title = "Background Video Audio",
+                                    subtitle = "Keep video soundtrack playing when minimized",
+                                    checked = settings.backgroundVideoAudio,
+                                    onCheckedChange = { v -> onUpdateSettings { it.copy(backgroundVideoAudio = v) } },
                                 )
+                            }
+                        }
+                        item {
+                            SettingsSectionCard("Media Notifications & Permissions") {
+                                MediaNotificationSettingsContent()
                             }
                         }
                     }
@@ -706,12 +748,6 @@ fun SettingsScreen(
                                     Text("Open 5-Band Equalizer & Bass Boost")
                                 }
                                 SwitchSettingRow(
-                                    title = "Background Video Audio",
-                                    subtitle = "Keep video soundtrack playing when minimized",
-                                    checked = settings.backgroundVideoAudio,
-                                    onCheckedChange = { v -> onUpdateSettings { it.copy(backgroundVideoAudio = v) } },
-                                )
-                                SwitchSettingRow(
                                     title = "Skip Silence",
                                     subtitle = "Trim dead air in podcasts & lectures",
                                     checked = settings.skipSilence,
@@ -812,6 +848,13 @@ fun SettingsScreen(
 
                     SettingsFolder.ABOUT_STORAGE -> {
                         item {
+                            StoragePermissionsAndScanCard(
+                                settings = settings,
+                                onUpdateSettings = onUpdateSettings,
+                                onScanStorage = onScanStorage,
+                            )
+                        }
+                        item {
                             SettingsSectionCard("Backup & Restore Preferences") {
                                 Text(
                                     "Export all themes, gestures, decoder, EQ & sync settings to a JSON file. Vault PIN is never exported.",
@@ -856,9 +899,9 @@ fun SettingsScreen(
                             }
                         }
                         item {
-                            SettingsSectionCard("Privacy & Play Protect") {
+                            SettingsSectionCard("Privacy & Offline Guarantee") {
                                 Text(
-                                    "100% offline with zero internet, data, or broad storage permissions. Media is imported exclusively through Android's Photo Picker & Storage Access Framework. No ads, no tracking, no cloud backups, and no dynamic code loading.",
+                                    "100% offline with zero internet permissions, zero ads, zero tracking, zero cloud backups, and no dynamic code loading. Storage permissions are used strictly on-device to scan your local videos and music (including hidden & .nomedia folders when All Files Access is granted).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1135,3 +1178,96 @@ private fun CodecInspectorList(codecs: List<CodecDiagnostic>) {
         }
     }
 }
+
+@Composable
+private fun StoragePermissionsAndScanCard(
+    settings: AppSettings,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onScanStorage: (AppSettings?) -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var perms by remember { mutableStateOf(MediaPermissionsHelper.inspect(context)) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                perms = MediaPermissionsHelper.inspect(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val mediaPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        perms = MediaPermissionsHelper.inspect(context)
+        if (perms.hasAnyMediaAccess) {
+            onScanStorage(null)
+        }
+    }
+
+    SettingsSectionCard("Media & Storage Permissions") {
+        InfoRow("Video Access", if (perms.hasVideoAccess) "Granted" else "Not Granted")
+        InfoRow("Audio Access", if (perms.hasAudioAccess) "Granted" else "Not Granted")
+        InfoRow(
+            "All Files Access (Hidden / .nomedia)",
+            if (perms.hasAllFilesAccess) "Granted" else "Not Granted",
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Button(
+                onClick = {
+                    mediaPermissionLauncher.launch(MediaPermissionsHelper.requiredRuntimePermissions())
+                },
+                modifier = Modifier.weight(1f).testTag("settings_grant_media_button"),
+            ) {
+                Text("Grant Media")
+            }
+            OutlinedButton(
+                onClick = { MediaPermissionsHelper.openAllFilesAccessSettings(context) },
+                modifier = Modifier.weight(1f).testTag("settings_all_files_button"),
+            ) {
+                Text("All Files")
+            }
+        }
+        OutlinedButton(
+            onClick = { onScanStorage(null) },
+            modifier = Modifier.fillMaxWidth().testTag("settings_scan_now_button"),
+        ) {
+            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Scan Storage Now")
+        }
+        SwitchSettingRow(
+            title = "Auto-Scan on Launch",
+            subtitle = "Automatically scan all storage volumes when app opens",
+            checked = settings.autoScanOnLaunch,
+            onCheckedChange = { v -> onUpdateSettings { it.copy(autoScanOnLaunch = v) } },
+        )
+        SwitchSettingRow(
+            title = "Show Hidden Files and Folders",
+            subtitle = "Include dot-prefixed folders like .hidden or .secret",
+            checked = settings.showHiddenFilesAndFolders,
+            onCheckedChange = { v ->
+                val next = settings.copy(showHiddenFilesAndFolders = v)
+                onUpdateSettings { next }
+                onScanStorage(next)
+            },
+        )
+        SwitchSettingRow(
+            title = "Recognize .nomedia",
+            subtitle = "When OFF, scans inside folders containing .nomedia files",
+            checked = settings.recognizeNoMedia,
+            onCheckedChange = { v ->
+                val next = settings.copy(recognizeNoMedia = v)
+                onUpdateSettings { next }
+                onScanStorage(next)
+            },
+        )
+    }
+}
+

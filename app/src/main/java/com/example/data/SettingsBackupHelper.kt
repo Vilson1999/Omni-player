@@ -74,6 +74,22 @@ object SettingsBackupHelper {
             put("vaultAutoLockOnExit", s.vaultAutoLockOnExit)
             put("vaultFlagSecure", s.vaultFlagSecure)
             put("vaultBiometricEnabled", s.vaultBiometricEnabled)
+            put("viewMode", s.viewMode.name)
+            put("sortField", s.sortField.name)
+            put("sortAscending", s.sortAscending)
+            put("fieldThumbnail", s.fieldThumbnail)
+            put("fieldLength", s.fieldLength)
+            put("fieldExtension", s.fieldExtension)
+            put("fieldPlayedTime", s.fieldPlayedTime)
+            put("fieldResolution", s.fieldResolution)
+            put("fieldFrameRate", s.fieldFrameRate)
+            put("fieldPath", s.fieldPath)
+            put("fieldSize", s.fieldSize)
+            put("fieldDate", s.fieldDate)
+            put("displayLengthOverThumbnail", s.displayLengthOverThumbnail)
+            put("showHiddenFilesAndFolders", s.showHiddenFilesAndFolders)
+            put("recognizeNoMedia", s.recognizeNoMedia)
+            put("autoScanOnLaunch", s.autoScanOnLaunch)
         }
         return json.toString(2)
     }
@@ -152,6 +168,22 @@ object SettingsBackupHelper {
             vaultAutoLockOnExit = j.optBoolean("vaultAutoLockOnExit", base.vaultAutoLockOnExit),
             vaultFlagSecure = j.optBoolean("vaultFlagSecure", base.vaultFlagSecure),
             vaultBiometricEnabled = j.optBoolean("vaultBiometricEnabled", base.vaultBiometricEnabled),
+            viewMode = enumOr(j.optString("viewMode"), base.viewMode),
+            sortField = enumOr(j.optString("sortField"), base.sortField),
+            sortAscending = j.optBoolean("sortAscending", base.sortAscending),
+            fieldThumbnail = j.optBoolean("fieldThumbnail", base.fieldThumbnail),
+            fieldLength = j.optBoolean("fieldLength", base.fieldLength),
+            fieldExtension = j.optBoolean("fieldExtension", base.fieldExtension),
+            fieldPlayedTime = j.optBoolean("fieldPlayedTime", base.fieldPlayedTime),
+            fieldResolution = j.optBoolean("fieldResolution", base.fieldResolution),
+            fieldFrameRate = j.optBoolean("fieldFrameRate", base.fieldFrameRate),
+            fieldPath = j.optBoolean("fieldPath", base.fieldPath),
+            fieldSize = j.optBoolean("fieldSize", base.fieldSize),
+            fieldDate = j.optBoolean("fieldDate", base.fieldDate),
+            displayLengthOverThumbnail = j.optBoolean("displayLengthOverThumbnail", base.displayLengthOverThumbnail),
+            showHiddenFilesAndFolders = j.optBoolean("showHiddenFilesAndFolders", base.showHiddenFilesAndFolders),
+            recognizeNoMedia = j.optBoolean("recognizeNoMedia", base.recognizeNoMedia),
+            autoScanOnLaunch = j.optBoolean("autoScanOnLaunch", base.autoScanOnLaunch),
         )
     }.getOrNull()
 

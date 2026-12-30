@@ -256,6 +256,7 @@ private fun VortexPlayRoot(
     val isAudioOpen by viewModel.isAudioSheetOpen.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val isImporting by viewModel.isImporting.collectAsState()
+    val isScanning by viewModel.isScanning.collectAsState()
 
     var activeSettingsFolder by remember { mutableStateOf<SettingsFolder?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -338,6 +339,8 @@ private fun VortexPlayRoot(
                                 },
                                 onTogglePlay = { viewModel.playback.togglePlayPause() },
                                 onSkipNext = { viewModel.playback.skipNext() },
+                                onSkipPrev = { viewModel.playback.skipPrevious() },
+                                onClose = { viewModel.playback.stopAndClear() },
                                 liteMode = settings.isLiteMode,
                             )
                         }
@@ -455,11 +458,13 @@ private fun VortexPlayRoot(
                         settings = settings,
                         searchQuery = searchQuery,
                         isImporting = isImporting,
+                        isScanning = isScanning,
                         onSearchChange = viewModel::updateSearchQuery,
                         onImportVideos = viewModel::importVideos,
                         onLinkFolder = viewModel::linkFolder,
-                        onRescanFolders = viewModel::rescanFolders,
-                        onRemoveFolder = viewModel::removeLinkedFolder,
+                        onScanStorage = { override ->
+                            viewModel.scanAllDeviceMedia(silent = false, overrideSettings = override)
+                        },
                         onCleanupMissing = viewModel::cleanupMissingFiles,
                         onOpenVideo = { item, queue -> viewModel.openVideo(item, queue) },
                         onPlayAsAudio = { item -> viewModel.openAudio(item, videos) },
@@ -478,14 +483,13 @@ private fun VortexPlayRoot(
                             }
                         },
                         onOpenCodecSettings = {
-                            activeSettingsFolder = SettingsFolder.VIDEO_DECODER
+                            activeSettingsFolder = SettingsFolder.ENGINE_CODEC
                             navController.navigate("settings") {
                                 popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                                 launchSingleTop = true
                                 restoreState = true
                             }
                         },
-                        sortMedia = viewModel::sortMedia,
                     )
                 }
 
@@ -504,6 +508,17 @@ private fun VortexPlayRoot(
                         onDeletePlaylist = viewModel::deletePlaylist,
                         onAddToPlaylist = viewModel::addToPlaylist,
                         onUpdateSettings = viewModel::updateSettings,
+                        onOpenSettings = {
+                            activeSettingsFolder = null
+                            navController.navigate("settings") {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        onScanStorage = { override ->
+                            viewModel.scanAllDeviceMedia(silent = false, overrideSettings = override)
+                        },
                     )
                 }
 
@@ -546,6 +561,9 @@ private fun VortexPlayRoot(
                         onClearHistory = viewModel::clearPublicHistory,
                         onRemoveVaultPin = viewModel::removeVaultPin,
                         onResetSettings = viewModel::resetSettings,
+                        onScanStorage = { override ->
+                            viewModel.scanAllDeviceMedia(silent = false, overrideSettings = override)
+                        },
                     )
                 }
 

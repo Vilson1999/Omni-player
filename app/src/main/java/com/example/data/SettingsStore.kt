@@ -50,7 +50,7 @@ class SettingsStore(private val context: Context) {
         val PREFER_FFMPEG = booleanPreferencesKey("prefer_ffmpeg")
         val DECODER_FALLBACK = booleanPreferencesKey("decoder_fallback")
         val ASYNC_CODEC_QUEUE = booleanPreferencesKey("async_codec_queue")
-        val FAST_KEYFRAME_SEEK = booleanPreferencesKey("fast_keyframe_seek")
+        val FAST_KEYFRAME_SEEK = booleanPreferencesKey("fast_keyframe_seek_v2")
         val DEFAULT_ASPECT = stringPreferencesKey("default_aspect")
         val RESUME_PLAYBACK = booleanPreferencesKey("resume_playback")
         val AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
@@ -98,6 +98,22 @@ class SettingsStore(private val context: Context) {
         val LAST_SORT_ORDER = stringPreferencesKey("last_sort_order")
         val LAST_VIDEO_ID = stringPreferencesKey("last_video_id")
         val LAST_AUDIO_ID = stringPreferencesKey("last_audio_id")
+        val VIEW_MODE = stringPreferencesKey("view_mode")
+        val SORT_FIELD = stringPreferencesKey("sort_field")
+        val SORT_ASC = booleanPreferencesKey("sort_asc")
+        val FIELD_THUMB = booleanPreferencesKey("field_thumb")
+        val FIELD_LENGTH = booleanPreferencesKey("field_length")
+        val FIELD_EXT = booleanPreferencesKey("field_ext")
+        val FIELD_PLAYED_TIME = booleanPreferencesKey("field_played_time")
+        val FIELD_RES = booleanPreferencesKey("field_res")
+        val FIELD_FPS = booleanPreferencesKey("field_fps")
+        val FIELD_PATH = booleanPreferencesKey("field_path")
+        val FIELD_SIZE = booleanPreferencesKey("field_size")
+        val FIELD_DATE = booleanPreferencesKey("field_date")
+        val LENGTH_OVER_THUMB = booleanPreferencesKey("length_over_thumb")
+        val SHOW_HIDDEN = booleanPreferencesKey("show_hidden")
+        val RECOGNIZE_NOMEDIA = booleanPreferencesKey("recognize_nomedia")
+        val AUTO_SCAN_LAUNCH = booleanPreferencesKey("auto_scan_launch")
     }
 
     val settingsFlow: Flow<AppSettings> = context.vortexDataStore.data.map { prefs ->
@@ -153,7 +169,7 @@ class SettingsStore(private val context: Context) {
             preferFfmpegAudio = prefs[Keys.PREFER_FFMPEG] ?: true,
             decoderFallback = prefs[Keys.DECODER_FALLBACK] ?: true,
             asyncCodecQueueing = prefs[Keys.ASYNC_CODEC_QUEUE] ?: true,
-            fastKeyframeSeek = prefs[Keys.FAST_KEYFRAME_SEEK] ?: false,
+            fastKeyframeSeek = prefs[Keys.FAST_KEYFRAME_SEEK] ?: true,
             defaultAspectRatio = parseEnum(prefs[Keys.DEFAULT_ASPECT], AspectRatioMode.FIT),
             resumePlayback = prefs[Keys.RESUME_PLAYBACK] ?: true,
             autoPlayNext = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
@@ -192,6 +208,22 @@ class SettingsStore(private val context: Context) {
             lastSortOrder = parseEnum(prefs[Keys.LAST_SORT_ORDER], SortOrder.RECENT),
             lastVideoId = prefs[Keys.LAST_VIDEO_ID],
             lastAudioId = prefs[Keys.LAST_AUDIO_ID],
+            viewMode = parseEnum(prefs[Keys.VIEW_MODE], LibraryViewMode.FOLDERS),
+            sortField = parseEnum(prefs[Keys.SORT_FIELD], MediaSortField.TITLE),
+            sortAscending = prefs[Keys.SORT_ASC] ?: true,
+            fieldThumbnail = prefs[Keys.FIELD_THUMB] ?: true,
+            fieldLength = prefs[Keys.FIELD_LENGTH] ?: true,
+            fieldExtension = prefs[Keys.FIELD_EXT] ?: true,
+            fieldPlayedTime = prefs[Keys.FIELD_PLAYED_TIME] ?: false,
+            fieldResolution = prefs[Keys.FIELD_RES] ?: true,
+            fieldFrameRate = prefs[Keys.FIELD_FPS] ?: false,
+            fieldPath = prefs[Keys.FIELD_PATH] ?: false,
+            fieldSize = prefs[Keys.FIELD_SIZE] ?: true,
+            fieldDate = prefs[Keys.FIELD_DATE] ?: true,
+            displayLengthOverThumbnail = prefs[Keys.LENGTH_OVER_THUMB] ?: true,
+            showHiddenFilesAndFolders = prefs[Keys.SHOW_HIDDEN] ?: true,
+            recognizeNoMedia = prefs[Keys.RECOGNIZE_NOMEDIA] ?: false,
+            autoScanOnLaunch = prefs[Keys.AUTO_SCAN_LAUNCH] ?: true,
         )
     }
 
@@ -271,6 +303,22 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.LAST_SORT_ORDER] = s.lastSortOrder.name
             if (s.lastVideoId != null) prefs[Keys.LAST_VIDEO_ID] = s.lastVideoId else prefs.remove(Keys.LAST_VIDEO_ID)
             if (s.lastAudioId != null) prefs[Keys.LAST_AUDIO_ID] = s.lastAudioId else prefs.remove(Keys.LAST_AUDIO_ID)
+            prefs[Keys.VIEW_MODE] = s.viewMode.name
+            prefs[Keys.SORT_FIELD] = s.sortField.name
+            prefs[Keys.SORT_ASC] = s.sortAscending
+            prefs[Keys.FIELD_THUMB] = s.fieldThumbnail
+            prefs[Keys.FIELD_LENGTH] = s.fieldLength
+            prefs[Keys.FIELD_EXT] = s.fieldExtension
+            prefs[Keys.FIELD_PLAYED_TIME] = s.fieldPlayedTime
+            prefs[Keys.FIELD_RES] = s.fieldResolution
+            prefs[Keys.FIELD_FPS] = s.fieldFrameRate
+            prefs[Keys.FIELD_PATH] = s.fieldPath
+            prefs[Keys.FIELD_SIZE] = s.fieldSize
+            prefs[Keys.FIELD_DATE] = s.fieldDate
+            prefs[Keys.LENGTH_OVER_THUMB] = s.displayLengthOverThumbnail
+            prefs[Keys.SHOW_HIDDEN] = s.showHiddenFilesAndFolders
+            prefs[Keys.RECOGNIZE_NOMEDIA] = s.recognizeNoMedia
+            prefs[Keys.AUTO_SCAN_LAUNCH] = s.autoScanOnLaunch
         }
     }
 

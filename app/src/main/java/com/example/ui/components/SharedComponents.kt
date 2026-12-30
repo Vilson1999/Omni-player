@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MusicNote
@@ -66,6 +67,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
@@ -238,6 +240,8 @@ fun MiniAudioPlayerBar(
     onSkipNext: () -> Unit,
     modifier: Modifier = Modifier,
     liteMode: Boolean = false,
+    onSkipPrev: (() -> Unit)? = null,
+    onClose: (() -> Unit)? = null,
 ) {
     val item = playbackState.currentItem ?: return
     val progress = if (playbackState.durationMs > 0L) {
@@ -246,27 +250,22 @@ fun MiniAudioPlayerBar(
 
     val expressive = LocalVortexExpressive.current
     val blurEnabled = LocalVortexUiBlur.current && !liteMode
-    val barShape = RoundedCornerShape(if (expressive) 28.dp else 18.dp)
+    val barShape = RoundedCornerShape(if (expressive) 26.dp else 20.dp)
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
             .clip(barShape)
             .clickable(onClick = onOpenFullPlayer)
             .border(
-                if (expressive) 1.dp else 0.8.dp,
-                Brush.horizontalGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = if (expressive) 0.62f else 0.45f),
-                        MaterialTheme.colorScheme.secondary.copy(alpha = if (expressive) 0.44f else 0.30f),
-                    )
-                ),
+                0.8.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (expressive) 0.55f else 0.35f),
                 barShape,
             )
             .testTag("mini_audio_player_bar"),
         color = if (blurEnabled) Color.Transparent else vortexGlassColor(MaterialTheme.colorScheme.surfaceContainerHigh, false, expressive),
-        tonalElevation = if (liteMode || blurEnabled) 0.dp else 6.dp,
+        tonalElevation = if (liteMode || blurEnabled) 0.dp else 4.dp,
     ) {
         FrostedGlassBackdrop(
             enabled = blurEnabled,
@@ -274,84 +273,111 @@ fun MiniAudioPlayerBar(
             tintSecondary = MaterialTheme.colorScheme.secondary,
             surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
+            Column {
+                Row(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (item.thumbnailPath != null) {
-                        MediaThumbnail(item = item, modifier = Modifier.fillMaxSize(), cornerRadius = 12.dp)
-                    } else {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (item.thumbnailPath != null) {
+                            MediaThumbnail(item = item, modifier = Modifier.fillMaxSize(), cornerRadius = 10.dp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (playbackState.isPlaying) {
+                                "Playing"
+                            } else {
+                                item.artist.ifBlank { "Paused" }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (playbackState.isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (onSkipPrev != null) {
+                        IconButton(
+                            onClick = onSkipPrev,
+                            modifier = Modifier.testTag("mini_player_prev"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "Previous",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .graphicsLayer { rotationZ = 180f },
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onTogglePlay,
+                        modifier = Modifier.testTag("mini_player_play_pause"),
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.MusicNote,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onSkipNext,
+                        modifier = Modifier.testTag("mini_player_next"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Next",
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(22.dp),
                         )
                     }
+                    if (onClose != null) {
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.testTag("mini_player_close"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Stop and dismiss mini player",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = buildString {
-                            append(item.artist.ifBlank { item.containerExt.uppercase(Locale.US).ifBlank { "Playing" } })
-                            if (playbackState.diagnostics.audioCodec != "—") {
-                                append(" • ${playbackState.diagnostics.audioCodec}")
-                            }
-                        },
-                        style = TechMonoStyle,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                IconButton(
-                    onClick = onTogglePlay,
-                    modifier = Modifier.testTag("mini_player_play_pause"),
-                ) {
-                    Icon(
-                        imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
-                IconButton(
-                    onClick = onSkipNext,
-                    modifier = Modifier.testTag("mini_player_next"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "Next",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+                )
             }
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-            )
-        }
         }
     }
 }

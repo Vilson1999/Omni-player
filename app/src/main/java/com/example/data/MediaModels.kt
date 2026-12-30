@@ -86,6 +86,58 @@ enum class SortOrder(val label: String) {
     LAST_PLAYED("Last Played"),
 }
 
+enum class LibraryViewMode(val label: String) {
+    ALL_FOLDERS("All folders"),
+    FOLDERS("Folders"),
+    FILES("Files"),
+}
+
+enum class MediaSortField(val label: String) {
+    TITLE("Title"),
+    DATE("Date"),
+    PLAYED_TIME("Played time"),
+    STATUS("Status"),
+    LENGTH("Length"),
+    SIZE("Size"),
+    RESOLUTION("Resolution"),
+    PATH("Path"),
+    FRAME_RATE("Frame rate"),
+    TYPE("Type"),
+}
+
+object MediaListSorter {
+    fun sort(
+        items: List<MediaItemEntity>,
+        field: MediaSortField,
+        ascending: Boolean,
+    ): List<MediaItemEntity> {
+        val sorted = when (field) {
+            MediaSortField.TITLE -> items.sortedBy { it.title.lowercase(Locale.US) }
+            MediaSortField.DATE -> items.sortedBy { it.addedAt }
+            MediaSortField.PLAYED_TIME -> items.sortedBy { it.lastPlayedAt }
+            MediaSortField.STATUS -> items.sortedWith(
+                compareBy<MediaItemEntity> {
+                    when {
+                        it.lastPositionMs > 0L && it.durationMs > 0L && it.lastPositionMs < it.durationMs - 5_000L -> 0
+                        it.lastPlayedAt == 0L -> 1
+                        else -> 2
+                    }
+                }.thenBy { it.title.lowercase(Locale.US) },
+            )
+            MediaSortField.LENGTH -> items.sortedBy { it.durationMs }
+            MediaSortField.SIZE -> items.sortedBy { it.sizeBytes }
+            MediaSortField.RESOLUTION -> items.sortedBy { it.width.toLong() * it.height.toLong() }
+            MediaSortField.PATH -> items.sortedBy { "${it.folderName}/${it.title}".lowercase(Locale.US) }
+            MediaSortField.FRAME_RATE -> items.sortedBy { it.height }
+            MediaSortField.TYPE -> items.sortedWith(
+                compareBy<MediaItemEntity> { it.containerExt.lowercase(Locale.US) }
+                    .thenBy { it.title.lowercase(Locale.US) },
+            )
+        }
+        return if (ascending) sorted else sorted.reversed()
+    }
+}
+
 enum class EqPreset(val label: String, val gainsMb: List<Int>) {
     FLAT("Flat", listOf(0, 0, 0, 0, 0)),
     CINEMA("Cinema", listOf(300, 150, 0, 200, 400)),
@@ -207,7 +259,7 @@ data class AppSettings(
     val preferFfmpegAudio: Boolean = true,
     val decoderFallback: Boolean = true,
     val asyncCodecQueueing: Boolean = true,
-    val fastKeyframeSeek: Boolean = false,
+    val fastKeyframeSeek: Boolean = true,
     val defaultAspectRatio: AspectRatioMode = AspectRatioMode.FIT,
     val resumePlayback: Boolean = true,
     val autoPlayNext: Boolean = true,
@@ -249,6 +301,23 @@ data class AppSettings(
     val lastSortOrder: SortOrder = SortOrder.RECENT,
     val lastVideoId: String? = null,
     val lastAudioId: String? = null,
+    // MX-style Sort, Filter, View Mode & Storage Scan options
+    val viewMode: LibraryViewMode = LibraryViewMode.FOLDERS,
+    val sortField: MediaSortField = MediaSortField.TITLE,
+    val sortAscending: Boolean = true,
+    val fieldThumbnail: Boolean = true,
+    val fieldLength: Boolean = true,
+    val fieldExtension: Boolean = true,
+    val fieldPlayedTime: Boolean = false,
+    val fieldResolution: Boolean = true,
+    val fieldFrameRate: Boolean = false,
+    val fieldPath: Boolean = false,
+    val fieldSize: Boolean = true,
+    val fieldDate: Boolean = true,
+    val displayLengthOverThumbnail: Boolean = true,
+    val showHiddenFilesAndFolders: Boolean = true,
+    val recognizeNoMedia: Boolean = false,
+    val autoScanOnLaunch: Boolean = true,
 ) {
     val isLiteMode: Boolean get() = performanceMode == PerformanceMode.LITE
 }

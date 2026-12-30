@@ -5,6 +5,8 @@ import com.example.data.BottomBarConfig
 import com.example.data.ColorPalettePreset
 import com.example.data.DecoderMode
 import com.example.data.EqPreset
+import com.example.data.LibraryViewMode
+import com.example.data.MediaSortField
 import com.example.data.SettingsBackupHelper
 import com.example.data.ThemeMode
 import org.junit.Assert.assertEquals
@@ -36,6 +38,12 @@ class SettingsBackupHelperTest {
             eqBandGainsMb = listOf(100, 200, -50, 150, 300),
             customEqBandGainsMb = listOf(100, 200, -50, 150, 300),
             vaultBiometricEnabled = true,
+            viewMode = LibraryViewMode.ALL_FOLDERS,
+            sortField = MediaSortField.DATE,
+            sortAscending = false,
+            showHiddenFilesAndFolders = false,
+            recognizeNoMedia = true,
+            autoScanOnLaunch = false,
         )
         val json = SettingsBackupHelper.encodeSettingsJson(original)
         assertFalse(json.contains("pinHash"))
@@ -53,6 +61,12 @@ class SettingsBackupHelperTest {
         assertEquals(-150L, restored.defaultAudioDelayMs)
         assertEquals(listOf(100, 200, -50, 150, 300), restored.customEqBandGainsMb)
         assertTrue(restored.vaultBiometricEnabled)
+        assertEquals(LibraryViewMode.ALL_FOLDERS, restored.viewMode)
+        assertEquals(MediaSortField.DATE, restored.sortField)
+        assertFalse(restored.sortAscending)
+        assertFalse(restored.showHiddenFilesAndFolders)
+        assertTrue(restored.recognizeNoMedia)
+        assertFalse(restored.autoScanOnLaunch)
     }
 
     @Test

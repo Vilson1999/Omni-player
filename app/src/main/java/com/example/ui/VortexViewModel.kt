@@ -12,11 +12,13 @@ import com.example.data.CodecInspector
 import com.example.data.LinkedFolderEntity
 import com.example.data.MediaItemEntity
 import com.example.data.MediaKind
+import com.example.data.MediaPermissionsHelper
 import com.example.data.PerformanceMode
 import com.example.data.PlaylistEntity
 import com.example.data.PlaylistEntryEntity
 import com.example.data.RamDetector
 import com.example.data.DeviceRamProfile
+import com.example.data.ScanSummary
 import com.example.data.SortOrder
 import com.example.data.TrackInfo
 import com.example.data.VaultSecurityState
@@ -88,6 +90,14 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
 
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    private val _lastScanSummary = MutableStateFlow<ScanSummary?>(null)
+    val lastScanSummary: StateFlow<ScanSummary?> = _lastScanSummary.asStateFlow()
+
+    private var didAutoScan = false
+
     private val _cacheBytes = MutableStateFlow(0L)
     val cacheBytes: StateFlow<Long> = _cacheBytes.asStateFlow()
 
@@ -115,9 +125,41 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
                 } else if (!s.performanceModeAutoApplied) {
                     settingsStore.saveSettings(s.copy(performanceModeAutoApplied = true))
                 }
+                if (!didAutoScan && s.autoScanOnLaunch && MediaPermissionsHelper.inspect(app).hasAnyMediaAccess) {
+                    didAutoScan = true
+                    scanAllDeviceMedia(silent = true)
+                }
             }
         }
         refreshStorageInfo()
+    }
+
+    fun scanAllDeviceMedia(silent: Boolean = false, overrideSettings: AppSettings? = null) {
+        if (_isScanning.value) return
+        val s = overrideSettings ?: settings.value
+        viewModelScope.launch {
+            _isScanning.value = true
+            val summary = runCatching {
+                app.mediaScanner.scanAll(
+                    showHidden = s.showHiddenFilesAndFolders,
+                    recognizeNoMedia = s.recognizeNoMedia,
+                )
+            }.getOrDefault(ScanSummary())
+            _lastScanSummary.value = summary
+            _isScanning.value = false
+            if (!silent) {
+                val msg = if (summary.totalFound == 0) {
+                    if (MediaPermissionsHelper.inspect(app).hasAnyMediaAccess) {
+                        "No local media found on storage"
+                    } else {
+                        "Grant media permissions to scan folders"
+                    }
+                } else {
+                    "Found ${summary.videosFound} videos & ${summary.audioFound} songs in ${summary.foldersCount} folders"
+                }
+                _toast.emit(msg)
+            }
+        }
     }
 
     fun togglePerformanceMode() {
