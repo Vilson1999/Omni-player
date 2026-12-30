@@ -1,0 +1,6 @@
+{
+  "name": "VortexPlay",
+  "description": "Cinema-grade Media3 video and lossless audio player with FFmpeg decoding, hardware acceleration, subtitles, equalizer, and a PIN-protected private vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
