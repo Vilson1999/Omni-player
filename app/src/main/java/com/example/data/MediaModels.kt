@@ -38,15 +38,15 @@ enum class ControlAnimationStyle(val label: String) {
 }
 
 enum class DecoderMode(val shortLabel: String, val label: String, val description: String) {
+    HW(
+        "HW",
+        "HW (Hardware First)",
+        "GPU/VPU MediaCodec first — auto-falls back to HW+SW, then SW",
+    ),
     HW_SW(
         "HW+SW",
         "HW+SW (Hybrid)",
-        "Hardware video + FFmpeg/SW audio with seamless fallback",
-    ),
-    HW(
-        "HW",
-        "HW (Hardware Only)",
-        "GPU/VPU MediaCodec only — lowest battery & max 4K speed",
+        "Hardware video + FFmpeg/SW fallback — auto-falls back to SW",
     ),
     SW(
         "SW",
@@ -187,6 +187,9 @@ data class AppSettings(
     val amoledBlack: Boolean = false,
     val colorPalette: ColorPalettePreset = ColorPalettePreset.CATPPUCCIN,
     val dynamicColor: Boolean = false,
+    val material3Expressive: Boolean = false,
+    val uiBlurEnabled: Boolean = false,
+    val bottomBarTabs: List<String> = BottomBarConfig.DEFAULT_TABS,
     val performanceMode: PerformanceMode = PerformanceMode.NORMAL,
     val performanceModeAutoApplied: Boolean = false,
     val musicTabFirst: Boolean = false,
@@ -200,7 +203,7 @@ data class AppSettings(
     val gridView: Boolean = true,
     val showCodecBadges: Boolean = true,
     val keepScreenOn: Boolean = true,
-    val decoderMode: DecoderMode = DecoderMode.HW_SW,
+    val decoderMode: DecoderMode = DecoderMode.HW,
     val preferFfmpegAudio: Boolean = true,
     val decoderFallback: Boolean = true,
     val asyncCodecQueueing: Boolean = true,
@@ -234,17 +237,69 @@ data class AppSettings(
     val eqEnabled: Boolean = false,
     val eqPreset: EqPreset = EqPreset.CINEMA,
     val eqBandGainsMb: List<Int> = EqPreset.CINEMA.gainsMb,
+    val customEqBandGainsMb: List<Int> = EqPreset.CUSTOM.gainsMb,
     val bassBoostStrength: Int = 0,
     val virtualizerStrength: Int = 0,
     // Vault & Security
     val vaultAutoLockOnExit: Boolean = true,
     val vaultFlagSecure: Boolean = true,
+    val vaultBiometricEnabled: Boolean = false,
+    val notificationPromptShown: Boolean = false,
     val lastTabRoute: String = "videos",
     val lastSortOrder: SortOrder = SortOrder.RECENT,
     val lastVideoId: String? = null,
     val lastAudioId: String? = null,
 ) {
     val isLiteMode: Boolean get() = performanceMode == PerformanceMode.LITE
+}
+
+/**
+ * Pure configuration helper for Home bottom navigation bar customization (add, remove, move).
+ */
+object BottomBarConfig {
+    const val TAB_VIDEOS = "videos"
+    const val TAB_AUDIO = "audio"
+    const val TAB_VAULT = "vault"
+    const val TAB_SETTINGS = "settings"
+
+    val ALL_TABS: List<String> = listOf(TAB_VIDEOS, TAB_AUDIO, TAB_VAULT, TAB_SETTINGS)
+    val DEFAULT_TABS: List<String> = listOf(TAB_VIDEOS, TAB_AUDIO, TAB_VAULT, TAB_SETTINGS)
+
+    fun labelOf(id: String): String = when (id) {
+        TAB_VIDEOS -> "Videos"
+        TAB_AUDIO -> "Audio"
+        TAB_VAULT -> "Private"
+        TAB_SETTINGS -> "Settings"
+        else -> id.replaceFirstChar(Char::uppercase)
+    }
+
+    fun sanitize(raw: List<String>): List<String> {
+        val valid = raw.filter { it in ALL_TABS }.distinct()
+        return valid.ifEmpty { listOf(TAB_VIDEOS) }
+    }
+
+    fun addTab(current: List<String>, id: String): List<String> {
+        val base = sanitize(current)
+        if (id !in ALL_TABS || id in base) return base
+        return base + id
+    }
+
+    fun removeTab(current: List<String>, id: String): List<String> {
+        val base = sanitize(current)
+        if (base.size <= 1) return base
+        return base.filterNot { it == id }.ifEmpty { base }
+    }
+
+    fun moveTab(current: List<String>, id: String, delta: Int): List<String> {
+        val base = sanitize(current).toMutableList()
+        val from = base.indexOf(id)
+        if (from == -1) return base
+        val to = (from + delta).coerceIn(0, base.lastIndex)
+        if (from == to) return base
+        val item = base.removeAt(from)
+        base.add(to, item)
+        return base
+    }
 }
 
 data class TrackInfo(

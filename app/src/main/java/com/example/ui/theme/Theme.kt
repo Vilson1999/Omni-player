@@ -10,11 +10,14 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.data.ColorPalettePreset
+import com.example.ui.components.LocalVortexExpressive
+import com.example.ui.components.LocalVortexUiBlur
 
 private fun tintColor(base: Color, accent: Color, amount: Float): Color = Color(
     red = (base.red * (1f - amount) + accent.red * amount).coerceIn(0f, 1f),
@@ -124,15 +127,24 @@ val VortexShapes = Shapes(
     extraLarge = RoundedCornerShape(30.dp),
 )
 
+val VortexExpressiveShapes = Shapes(
+    small = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(24.dp),
+    large = RoundedCornerShape(30.dp),
+    extraLarge = RoundedCornerShape(36.dp),
+)
+
 @Composable
 fun VortexPlayTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     amoledBlack: Boolean = false,
     colorPalette: ColorPalettePreset = ColorPalettePreset.CATPPUCCIN,
     dynamicColor: Boolean = false,
+    material3Expressive: Boolean = false,
+    uiBlurEnabled: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = when {
+    val baseScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             val base = if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -151,10 +163,27 @@ fun VortexPlayTheme(
         else -> buildLightPalette(colorPalette)
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        shapes = VortexShapes,
-        content = content,
-    )
+    val colorScheme = if (material3Expressive) {
+        baseScheme.copy(
+            primaryContainer = tintColor(baseScheme.primaryContainer, baseScheme.primary, if (darkTheme) 0.24f else 0.16f),
+            secondaryContainer = tintColor(baseScheme.surfaceContainerHigh, baseScheme.secondary, if (darkTheme) 0.28f else 0.20f),
+            tertiaryContainer = tintColor(baseScheme.surfaceContainerHigh, baseScheme.tertiary, if (darkTheme) 0.28f else 0.20f),
+            surfaceContainerHigh = tintColor(baseScheme.surfaceContainerHigh, baseScheme.primary, if (darkTheme) 0.10f else 0.06f),
+            surfaceContainerHighest = tintColor(baseScheme.surfaceContainerHighest, baseScheme.primary, if (darkTheme) 0.14f else 0.08f),
+        )
+    } else {
+        baseScheme
+    }
+
+    CompositionLocalProvider(
+        LocalVortexExpressive provides material3Expressive,
+        LocalVortexUiBlur provides uiBlurEnabled,
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = if (material3Expressive) ExpressiveTypography else Typography,
+            shapes = if (material3Expressive) VortexExpressiveShapes else VortexShapes,
+            content = content,
+        )
+    }
 }

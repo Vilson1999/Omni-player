@@ -1,28 +1,40 @@
 package com.example
 
+import android.Manifest
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MusicNote
@@ -30,8 +42,11 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -40,8 +55,11 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -50,21 +68,34 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.BottomBarConfig
 import com.example.data.ThemeMode
+import com.example.playback.MediaNotificationHelper
+import com.example.playback.MediaNotificationStatus
 import com.example.ui.VortexViewModel
+import com.example.ui.components.FrostedGlassBackdrop
 import com.example.ui.components.MiniAudioPlayerBar
+import com.example.ui.components.vortexGlassColor
 import com.example.ui.screens.AudioLibraryScreen
-import com.example.ui.screens.FullAudioPlayerOverlay
+import com.example.ui.screens.MusicPlayerScreen
 import com.example.ui.screens.SettingsFolder
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VaultScreen
@@ -86,13 +117,22 @@ private val audioDest = NavDestination("audio", "Audio", Icons.Rounded.MusicNote
 private val vaultDest = NavDestination("vault", "Private", Icons.Rounded.Lock, Icons.Outlined.Lock, "nav_vault")
 private val settingsDest = NavDestination("settings", "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val viewModel: VortexViewModel by viewModels()
     private var isInPip by mutableStateOf(false)
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF && viewModel.settings.value.vaultAutoLockOnExit) {
+                viewModel.lockVault()
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
         handleIncomingIntent(intent)
 
         setContent {
@@ -114,6 +154,8 @@ class MainActivity : ComponentActivity() {
                 amoledBlack = settings.amoledBlack,
                 colorPalette = settings.colorPalette,
                 dynamicColor = settings.dynamicColor,
+                material3Expressive = settings.material3Expressive,
+                uiBlurEnabled = settings.uiBlurEnabled && !settings.isLiteMode,
             ) {
                 VortexPlayRoot(
                     viewModel = viewModel,
@@ -137,6 +179,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(MediaNotificationHelper.EXTRA_OPEN_MUSIC_PLAYER, false) == true) {
+            if (viewModel.playbackState.value.currentItem != null) {
+                viewModel.setAudioSheetOpen(true)
+            }
+            return
+        }
         if (intent?.action == Intent.ACTION_VIEW) {
             intent.data?.let { uri ->
                 viewModel.handleExternalViewUri(uri, intent.type)
@@ -170,6 +218,11 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         viewModel.playback.setUiVisible(false)
         viewModel.saveStateOnExit()
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(screenOffReceiver) }
+        super.onDestroy()
     }
 }
 
@@ -206,10 +259,51 @@ private fun VortexPlayRoot(
 
     var activeSettingsFolder by remember { mutableStateOf<SettingsFolder?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var notifStatus by remember { mutableStateOf(MediaNotificationHelper.getStatus(context)) }
+    var showNotifPermissionDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifStatus = MediaNotificationHelper.getStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        notifStatus = MediaNotificationHelper.getStatus(context)
+    }
+
+    LaunchedEffect(playbackState.currentItem?.id, notifStatus, settings.notificationPromptShown) {
+        if (playbackState.currentItem != null &&
+            notifStatus == MediaNotificationStatus.NEEDS_PERMISSION &&
+            !settings.notificationPromptShown &&
+            !isInPipMode
+        ) {
+            showNotifPermissionDialog = true
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.toast.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(isAudioOpen, isVideoOpen, playbackState.currentItem?.id) {
+        val activeRoute = navController.currentDestination?.route
+        if (isAudioOpen && !isVideoOpen && playbackState.currentItem != null && activeRoute != "music_player") {
+            navController.navigate("music_player") {
+                launchSingleTop = true
+            }
+        } else if (!isAudioOpen && activeRoute == "music_player") {
+            navController.popBackStack("music_player", inclusive = true)
         }
     }
 
@@ -226,7 +320,7 @@ private fun VortexPlayRoot(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                if (!isVideoOpen && !isAudioOpen) {
+                if (!isVideoOpen && currentRoute != "music_player") {
                     Column {
                         AnimatedVisibility(
                             visible = playbackState.currentItem?.isPrivateVault == false,
@@ -247,50 +341,101 @@ private fun VortexPlayRoot(
                                 liteMode = settings.isLiteMode,
                             )
                         }
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            tonalElevation = 0.dp,
-                        ) {
-                            val navItems = if (settings.musicTabFirst) {
-                                listOf(audioDest, videosDest, vaultDest, settingsDest)
-                            } else {
-                                listOf(videosDest, audioDest, vaultDest, settingsDest)
-                            }
-                            navItems.forEach { dest ->
-                                val selected = currentRoute == dest.route
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = {
-                                        if (dest.route == "settings" && currentRoute == "settings") {
-                                            activeSettingsFolder = null
-                                        }
-                                        viewModel.updateSettings { it.copy(lastTabRoute = dest.route) }
-                                        navController.navigate(dest.route) {
-                                            popUpTo(navController.graph.findStartDestination().id) {
-                                                saveState = true
-                                            }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = dest.label,
-                                        )
-                                    },
-                                    label = { Text(dest.label, style = MaterialTheme.typography.labelMedium) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = if (dest.route == "vault") MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = if (dest.route == "vault") MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                                        indicatorColor = if (dest.route == "vault") {
-                                            MaterialTheme.colorScheme.tertiaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        },
-                                    ),
-                                    modifier = Modifier.testTag(dest.tag),
+                        val allDests = remember {
+                            mapOf(
+                                BottomBarConfig.TAB_VIDEOS to videosDest,
+                                BottomBarConfig.TAB_AUDIO to audioDest,
+                                BottomBarConfig.TAB_VAULT to vaultDest,
+                                BottomBarConfig.TAB_SETTINGS to settingsDest,
+                            )
+                        }
+                        val navItems = remember(settings.bottomBarTabs) {
+                            BottomBarConfig.sanitize(settings.bottomBarTabs).mapNotNull { allDests[it] }
+                        }
+                        val expressive = settings.material3Expressive
+                        val blurEnabled = settings.uiBlurEnabled && !settings.isLiteMode
+                        val barShape = RoundedCornerShape(if (expressive) 28.dp else 0.dp)
+                        val barOuterMod = if (expressive) {
+                            Modifier
+                                .navigationBarsPadding()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .clip(barShape)
+                        } else {
+                            Modifier
+                        }
+                        Surface(
+                            modifier = barOuterMod,
+                            shape = barShape,
+                            color = if (blurEnabled) Color.Transparent else vortexGlassColor(
+                                MaterialTheme.colorScheme.surfaceContainerLow,
+                                blurEnabled = false,
+                                expressive = expressive,
+                            ),
+                            border = if (expressive || blurEnabled) {
+                                BorderStroke(
+                                    0.8.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = if (expressive) 0.30f else 0.16f),
                                 )
+                            } else null,
+                            tonalElevation = if (expressive && !blurEnabled) 6.dp else 0.dp,
+                        ) {
+                            FrostedGlassBackdrop(
+                                enabled = blurEnabled,
+                                tintPrimary = MaterialTheme.colorScheme.primary,
+                                tintSecondary = MaterialTheme.colorScheme.secondary,
+                                surfaceColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ) {
+                                NavigationBar(
+                                    containerColor = Color.Transparent,
+                                    tonalElevation = 0.dp,
+                                    windowInsets = if (expressive) WindowInsets(0) else WindowInsets.safeDrawing,
+                                ) {
+                                    navItems.forEach { dest ->
+                                        val selected = currentRoute == dest.route
+                                        val iconScale by animateFloatAsState(
+                                            targetValue = if (expressive && selected) 1.16f else 1.0f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium,
+                                            ),
+                                            label = "nav_icon_scale",
+                                        )
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = {
+                                                if (dest.route == "settings" && currentRoute == "settings") {
+                                                    activeSettingsFolder = null
+                                                }
+                                                viewModel.updateSettings { it.copy(lastTabRoute = dest.route) }
+                                                navController.navigate(dest.route) {
+                                                    popUpTo(navController.graph.findStartDestination().id) {
+                                                        saveState = true
+                                                    }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                    contentDescription = dest.label,
+                                                    modifier = Modifier.scale(iconScale),
+                                                )
+                                            },
+                                            label = { Text(dest.label, style = MaterialTheme.typography.labelMedium) },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = if (dest.route == "vault") MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                                                selectedTextColor = if (dest.route == "vault") MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                                                indicatorColor = if (dest.route == "vault") {
+                                                    MaterialTheme.colorScheme.tertiaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                },
+                                            ),
+                                            modifier = Modifier.testTag(dest.tag),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -315,6 +460,7 @@ private fun VortexPlayRoot(
                         onLinkFolder = viewModel::linkFolder,
                         onRescanFolders = viewModel::rescanFolders,
                         onRemoveFolder = viewModel::removeLinkedFolder,
+                        onCleanupMissing = viewModel::cleanupMissingFiles,
                         onOpenVideo = { item, queue -> viewModel.openVideo(item, queue) },
                         onPlayAsAudio = { item -> viewModel.openAudio(item, videos) },
                         onToggleFavorite = viewModel::toggleFavorite,
@@ -323,6 +469,14 @@ private fun VortexPlayRoot(
                         onDelete = viewModel::deleteMedia,
                         onUpdateSettings = viewModel::updateSettings,
                         onTogglePerformanceMode = viewModel::togglePerformanceMode,
+                        onOpenSettings = {
+                            activeSettingsFolder = null
+                            navController.navigate("settings") {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
                         onOpenCodecSettings = {
                             activeSettingsFolder = SettingsFolder.VIDEO_DECODER
                             navController.navigate("settings") {
@@ -360,8 +514,10 @@ private fun VortexPlayRoot(
                         securityState = vaultSecurity,
                         isUnlocked = vaultUnlocked,
                         isImporting = isImporting,
+                        biometricEnabled = settings.vaultBiometricEnabled,
                         onSetupPin = { pin, hint -> viewModel.configureVaultPin(pin, hint) },
                         onAttemptUnlock = viewModel::unlockVault,
+                        onBiometricUnlock = viewModel::unlockVaultBiometric,
                         onLockNow = viewModel::lockVault,
                         onImportToVault = viewModel::importToVault,
                         onOpenVaultMedia = { item, queue -> viewModel.openVideo(item, queue) },
@@ -386,39 +542,45 @@ private fun VortexPlayRoot(
                         onUpdateSettings = viewModel::updateSettings,
                         onLoadCodecs = viewModel::loadCodecDiagnostics,
                         onClearCache = viewModel::clearThumbnailCache,
+                        onCleanupMissing = viewModel::cleanupMissingFiles,
                         onClearHistory = viewModel::clearPublicHistory,
                         onRemoveVaultPin = viewModel::removeVaultPin,
                         onResetSettings = viewModel::resetSettings,
                     )
                 }
-            }
-        }
 
-        // Full-Screen Audio Player Overlay
-        AnimatedVisibility(
-            visible = isAudioOpen && playbackState.currentItem != null && !isVideoOpen,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-        ) {
-            FullAudioPlayerOverlay(
-                playbackState = playbackState,
-                settings = settings,
-                onClose = { viewModel.setAudioSheetOpen(false) },
-                onTogglePlay = { viewModel.playback.togglePlayPause() },
-                onSeekTo = { viewModel.playback.seekTo(it) },
-                onSkipNext = { viewModel.playback.skipNext() },
-                onSkipPrev = { viewModel.playback.skipPrevious() },
-                onToggleShuffle = { viewModel.playback.toggleShuffle() },
-                onCycleRepeat = { viewModel.playback.cycleRepeatMode() },
-                onSetSpeedPitch = { s, p -> viewModel.playback.setSpeedAndPitch(s, p) },
-                onSetSleepMinutes = { viewModel.playback.setSleepTimerMinutes(it) },
-                onSetSleepEndOfTrack = { viewModel.playback.setSleepEndOfTrack() },
-                onToggleFavorite = viewModel::toggleFavorite,
-                onRemoveFromQueue = { viewModel.playback.updateQueueRemove(it) },
-                onMoveQueueItem = { from, to -> viewModel.playback.updateQueueMove(from, to) },
-                onJumpToQueueIndex = { item -> viewModel.openAudio(item, playbackState.queue) },
-                onUpdateSettings = viewModel::updateSettings,
-            )
+                composable("music_player") {
+                    MusicPlayerScreen(
+                        playbackState = playbackState,
+                        settings = settings,
+                        onBack = {
+                            viewModel.setAudioSheetOpen(false)
+                            if (navController.currentDestination?.route == "music_player") {
+                                navController.popBackStack("music_player", inclusive = true)
+                            }
+                        },
+                        onStopAndClose = {
+                            viewModel.playback.stopAndClear()
+                            viewModel.setAudioSheetOpen(false)
+                            if (navController.currentDestination?.route == "music_player") {
+                                navController.popBackStack("music_player", inclusive = true)
+                            }
+                        },
+                        onTogglePlay = { viewModel.playback.togglePlayPause() },
+                        onSeekTo = { viewModel.playback.seekTo(it) },
+                        onSkipNext = { viewModel.playback.skipNext() },
+                        onSkipPrev = { viewModel.playback.skipPrevious() },
+                        onToggleShuffle = { viewModel.playback.toggleShuffle() },
+                        onCycleRepeat = { viewModel.playback.cycleRepeatMode() },
+                        onSetSleepMinutes = { viewModel.playback.setSleepTimerMinutes(it) },
+                        onSetSleepEndOfTrack = { viewModel.playback.setSleepEndOfTrack() },
+                        onToggleFavorite = viewModel::toggleFavorite,
+                        onRemoveFromQueue = { viewModel.playback.updateQueueRemove(it) },
+                        onJumpToQueueItem = { item -> viewModel.openAudio(item, playbackState.queue) },
+                        onUpdateSettings = viewModel::updateSettings,
+                    )
+                }
+            }
         }
 
         // Full-Screen Cinema Video Player Overlay
@@ -465,6 +627,49 @@ private fun VortexPlayRoot(
                 },
                 onDeleteBookmark = viewModel::deleteBookmark,
                 onUpdateSettings = viewModel::updateSettings,
+            )
+        }
+
+        if (showNotifPermissionDialog) {
+            AlertDialog(
+                onDismissRequest = {
+                    showNotifPermissionDialog = false
+                    viewModel.updateSettings { it.copy(notificationPromptShown = true) }
+                },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsActive,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                title = { Text(stringResource(R.string.notif_permission_dialog_title)) },
+                text = { Text(stringResource(R.string.notif_permission_dialog_body)) },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showNotifPermissionDialog = false
+                            viewModel.updateSettings { it.copy(notificationPromptShown = true) }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
+                        modifier = Modifier.testTag("notif_dialog_allow_button"),
+                    ) {
+                        Text(stringResource(R.string.notif_permission_allow))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            showNotifPermissionDialog = false
+                            viewModel.updateSettings { it.copy(notificationPromptShown = true) }
+                        },
+                        modifier = Modifier.testTag("notif_dialog_not_now_button"),
+                    ) {
+                        Text(stringResource(R.string.notif_permission_not_now))
+                    }
+                },
             )
         }
     }

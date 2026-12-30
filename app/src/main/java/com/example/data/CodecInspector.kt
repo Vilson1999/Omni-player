@@ -2,6 +2,7 @@ package com.example.data
 
 import android.media.MediaCodecList
 import android.os.Build
+import com.example.playback.CodecEngineAdapter
 
 /**
  * Inspects real device MediaCodec decoders and FFmpeg software extension availability.
@@ -39,21 +40,15 @@ object CodecInspector {
         }
     }
 
-    fun isFfmpegExtensionAvailable(): Boolean {
-        return runCatching {
-            val clazz = Class.forName("androidx.media3.decoder.ffmpeg.FfmpegLibrary")
-            val method = clazz.getMethod("isAvailable")
-            method.invoke(null) as? Boolean ?: false
-        }.getOrDefault(false)
-    }
+    fun isFfmpegExtensionAvailable(): Boolean = CodecEngineAdapter.isAvailable()
 
-    fun getFfmpegVersion(): String {
-        return runCatching {
-            val clazz = Class.forName("androidx.media3.decoder.ffmpeg.FfmpegLibrary")
-            val method = clazz.getMethod("getVersion")
-            (method.invoke(null) as? String)?.takeIf { it.isNotBlank() } ?: "Bundled 1.9.0+1"
-        }.getOrDefault("Unavailable")
-    }
+    fun getFfmpegVersion(): String = CodecEngineAdapter.getVersion()
+
+    fun getCodecEngineLabel(): String = CodecEngineAdapter.engineLabel
+
+    fun getVideoDecoderSummary(): String = CodecEngineAdapter.videoDecoderSummary
+
+    fun hasSoftwareVideoDecoder(): Boolean = CodecEngineAdapter.hasSoftwareVideoDecoder
 
     fun scanDeviceDecoders(): List<CodecDiagnostic> {
         val results = mutableListOf<CodecDiagnostic>()
@@ -86,33 +81,8 @@ object CodecInspector {
             }
         }
 
-        // Add FFmpeg bundled software decoders
-        if (isFfmpegExtensionAvailable()) {
-            val ffmpegFormats = listOf(
-                "audio/ac3" to "AC-3",
-                "audio/eac3" to "E-AC-3",
-                "audio/vnd.dts" to "DTS",
-                "audio/true-hd" to "TrueHD",
-                "audio/flac" to "FLAC",
-                "audio/opus" to "Opus",
-                "audio/alac" to "ALAC",
-                "audio/vorbis" to "Vorbis",
-                "audio/mpeg" to "MP3",
-                "audio/mp4a-latm" to "AAC",
-                "audio/x-ms-wma" to "WMA",
-            )
-            ffmpegFormats.forEach { (mime, cat) ->
-                results.add(
-                    CodecDiagnostic(
-                        name = "ffmpeg.audio.decoder (${getFfmpegVersion()})",
-                        mimeType = mime,
-                        category = cat,
-                        isHardware = false,
-                        isVideo = false,
-                    )
-                )
-            }
-        }
+        // Add active codec engine's bundled software decoders (NextLib video+audio or Jellyfin audio-only)
+        results.addAll(CodecEngineAdapter.bundledDiagnostics())
 
         return results.sortedWith(compareByDescending<CodecDiagnostic> { it.isVideo }.thenByDescending { it.isHardware }.thenBy { it.category })
     }

@@ -566,9 +566,12 @@ private fun AudioEmptyState(onImport: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val imageLoader = remember(context) { com.example.VortexApp.getImageLoader(context) }
         AsyncImage(
             model = R.drawable.img_audio_artwork,
             contentDescription = "Hi-Fi Audio Studio",
+            imageLoader = imageLoader,
             placeholder = previewPainter,
             error = previewPainter,
             contentScale = ContentScale.Crop,
@@ -775,9 +778,12 @@ fun FullAudioPlayerOverlay(
                             .fillMaxWidth(0.84f)
                             .aspectRatio(1f),
                     ) {
+                        val artContext = androidx.compose.ui.platform.LocalContext.current
+                        val artImageLoader = remember(artContext) { com.example.VortexApp.getImageLoader(artContext) }
                         AsyncImage(
                             model = thumbFile ?: R.drawable.img_audio_artwork,
                             contentDescription = item.title,
+                            imageLoader = artImageLoader,
                             placeholder = previewPainter,
                             error = previewPainter,
                             contentScale = ContentScale.Crop,

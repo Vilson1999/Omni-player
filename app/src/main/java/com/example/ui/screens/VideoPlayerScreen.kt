@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import android.graphics.Bitmap
 import android.os.BatteryManager
+import android.widget.Toast
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -23,6 +25,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -61,6 +64,7 @@ import androidx.compose.material.icons.rounded.BatteryFull
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -116,6 +120,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,8 +129,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -153,7 +160,9 @@ import com.example.data.MediaItemEntity
 import com.example.data.SubtitleEdgeStyle
 import com.example.data.TrackInfo
 import com.example.data.formatDuration
+import com.example.playback.FramePreviewHelper
 import com.example.playback.PlaybackUiState
+import kotlinx.coroutines.launch
 import com.example.ui.components.CodecBadge
 import com.example.ui.components.EqualizerBottomSheet
 import com.example.ui.components.InfoRow
@@ -264,9 +273,11 @@ fun VideoPlayerScreen(
         showAudioSheet || showSpeedSheet || showInfoSheet || showBookmarksSheet ||
         showEqSheet || showAdjustSheet || showSleepSheet || showQueueSheet
 
-    // Seekbar drag state
+    // Seekbar drag state & thumbnail preview
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPosMs by remember { mutableFloatStateOf(0f) }
+    var scrubPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val coroutineScope = rememberCoroutineScope()
 
     // Gesture HUD state
     var hudMode by remember { mutableStateOf(HudMode.NONE) }
@@ -278,6 +289,19 @@ fun VideoPlayerScreen(
     val bookmarks by bookmarksFlow.collectAsState(initial = emptyList())
     val item = playbackState.currentItem
     val isPrivate = item?.isPrivateVault == true
+
+    LaunchedEffect(isScrubbing, scrubPosMs.toLong() / 2000L, item?.uriString, settings.isLiteMode) {
+        if (isScrubbing && item != null && !settings.isLiteMode) {
+            scrubPreviewBitmap = FramePreviewHelper.getScrubFrame(
+                context = context,
+                uriString = item.uriString,
+                positionMs = scrubPosMs.toLong(),
+                isLiteMode = settings.isLiteMode,
+            )
+        } else if (!isScrubbing) {
+            scrubPreviewBitmap = null
+        }
+    }
 
     val subtitlePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -738,18 +762,38 @@ fun VideoPlayerScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Playback Error (${settings.decoderMode.shortLabel})", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+                    Text("Playback Error (${playbackState.activeDecoderMode.shortLabel})", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
                     Text(playbackState.errorMessage, style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (settings.decoderMode != DecoderMode.HW_SW) {
+                        if (playbackState.activeDecoderMode != DecoderMode.HW_SW) {
                             Button(onClick = { onUpdateSettings { it.copy(decoderMode = DecoderMode.HW_SW) } }) { Text("Try HW+SW") }
                         }
-                        if (settings.decoderMode != DecoderMode.SW) {
+                        if (playbackState.activeDecoderMode != DecoderMode.SW) {
                             OutlinedButton(onClick = { onUpdateSettings { it.copy(decoderMode = DecoderMode.SW) } }) { Text("Try SW") }
                         }
                     }
                     OutlinedButton(onClick = { onClose(false) }) { Text("Back") }
                 }
+            }
+        }
+
+        // Brief floating notice when automatic HW -> HW+SW -> SW fallback switches decoders
+        val fallbackNotice = playbackState.decoderFallbackNotice
+        if (fallbackNotice != null && !isInPipMode) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 68.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = Color.Black.copy(alpha = 0.80f),
+                border = BorderStroke(0.75.dp, themePrimary.copy(alpha = 0.55f)),
+            ) {
+                Text(
+                    text = fallbackNotice,
+                    style = TechMonoStyle,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
             }
         }
 
@@ -828,7 +872,7 @@ fun VideoPlayerScreen(
                         modifier = Modifier.padding(end = 2.dp).testTag("player_decoder_cycle_pill"),
                     ) {
                         Text(
-                            text = if (settings.decoderMode == DecoderMode.HW_SW) "HW+" else settings.decoderMode.shortLabel,
+                            text = if (playbackState.activeDecoderMode == DecoderMode.HW_SW) "HW+" else playbackState.activeDecoderMode.shortLabel,
                             style = TechMonoStyle,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
@@ -899,6 +943,39 @@ fun VideoPlayerScreen(
                         .navigationBarsPadding()
                         .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 6.dp),
                 ) {
+                    // Seekbar Thumbnail Preview (Normal mode only; skipped in Lite mode for low RAM)
+                    AnimatedVisibility(
+                        visible = isScrubbing && item != null,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.Black.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, themePrimary.copy(alpha = 0.65f)),
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                scrubPreviewBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Seek preview frame",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .width(136.dp)
+                                            .height(76.dp)
+                                            .clip(RoundedCornerShape(8.dp)),
+                                    )
+                                }
+                                Text(formatDuration(shownPosMs), style = TimecodeMonoStyle, color = Color.White)
+                            }
+                        }
+                    }
+
                     // Seekbar
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(formatDuration(shownPosMs), style = TimecodeMonoStyle, color = Color.White)
@@ -1018,90 +1095,26 @@ fun VideoPlayerScreen(
 
     // ── Decoder Mode Picker Sheet (MX Player HW / HW+ / SW) ──
     if (showDecoderSheet) {
-        ModalBottomSheet(onDismissRequest = { showDecoderSheet = false }) {
-            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Decoder Mode", style = MaterialTheme.typography.headlineSmall)
-                DecoderMode.entries.forEach { mode ->
-                    val selected = settings.decoderMode == mode
-                    Surface(
-                        onClick = {
-                            onUpdateSettings { it.copy(decoderMode = mode) }
-                            showDecoderSheet = false
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(mode.label, style = MaterialTheme.typography.titleSmall)
-                                Text(mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (selected) Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = themePrimary)
-                        }
-                    }
-                }
-            }
-        }
+        DecoderPickerSheet(
+            currentMode = playbackState.activeDecoderMode,
+            themePrimary = themePrimary,
+            onSelectMode = { mode -> onUpdateSettings { it.copy(decoderMode = mode) } },
+            onDismiss = { showDecoderSheet = false },
+        )
     }
 
     // ── Live Audio & Subtitle Sync Sheet (MX Player style!) ──
     if (showSyncSheet) {
-        val audioDelay = playbackState.audioDelayMs
-        val subDelay = item?.subtitleDelayMs ?: 0L
-        ModalBottomSheet(onDismissRequest = { showSyncSheet = false }) {
-            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Audio & Subtitle Sync", style = MaterialTheme.typography.headlineSmall)
-
-                val audioSign = if (audioDelay >= 0) "+" else ""
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Audio Delay", style = MaterialTheme.typography.titleSmall)
-                    Text("${audioSign}${audioDelay} ms", style = TechMonoStyle, color = if (audioDelay != 0L) themePrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text(
-                    "Negative (-) pulls lagging Bluetooth audio earlier. Positive (+) delays early audio.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Slider(
-                    value = audioDelay.toFloat().coerceIn(-3000f, 3000f),
-                    onValueChange = { onUpdateAudioDelay((it / 25f).toLong() * 25L) },
-                    valueRange = -3000f..3000f,
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(-500L to "-500", -100L to "-100", -50L to "-50", 0L to "Reset", 50L to "+50", 100L to "+100", 500L to "+500").forEach { (delta, lbl) ->
-                        FilterChip(
-                            selected = delta == 0L && audioDelay == 0L,
-                            onClick = { onUpdateAudioDelay(if (delta == 0L) 0L else audioDelay + delta) },
-                            label = { Text(lbl) },
-                        )
-                    }
-                }
-                OutlinedButton(
-                    onClick = { onUpdateSettings { it.copy(defaultAudioDelayMs = audioDelay) } },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Save ${audioSign}${audioDelay} ms as Default (Bluetooth)")
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                val subSign = if (subDelay >= 0) "+" else ""
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Subtitle Delay", style = MaterialTheme.typography.titleSmall)
-                    Text("${subSign}${subDelay} ms", style = TechMonoStyle, color = if (subDelay != 0L) themeSecondary else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(-500L to "-500", -100L to "-100", 0L to "Reset", 100L to "+100", 500L to "+500").forEach { (delta, lbl) ->
-                        FilterChip(
-                            selected = delta == 0L && subDelay == 0L,
-                            onClick = { onUpdateSubtitleDelay(if (delta == 0L) 0L else subDelay + delta) },
-                            label = { Text(lbl) },
-                        )
-                    }
-                }
-            }
-        }
+        SyncOffsetSheet(
+            audioDelayMs = playbackState.audioDelayMs,
+            subDelayMs = item?.subtitleDelayMs ?: 0L,
+            themePrimary = themePrimary,
+            themeSecondary = themeSecondary,
+            onUpdateAudioDelay = onUpdateAudioDelay,
+            onSaveDefaultAudioDelay = { delay -> onUpdateSettings { it.copy(defaultAudioDelayMs = delay) } },
+            onUpdateSubtitleDelay = onUpdateSubtitleDelay,
+            onDismiss = { showSyncSheet = false },
+        )
     }
 
     // ── More Options Sheet (Clean MX Player Tool Grid) ──
@@ -1126,6 +1139,24 @@ fun VideoPlayerScreen(
                     MoreOptionTile(Icons.AutoMirrored.Rounded.QueueMusic, "Queue (${playbackState.queue.size})", false, Modifier.weight(1f)) { showMoreSheet = false; showQueueSheet = true }
                     if (!isPrivate && settings.backgroundVideoAudio) {
                         MoreOptionTile(Icons.Rounded.Headphones, "Play Audio", false, Modifier.weight(1f)) { showMoreSheet = false; onClose(true) }
+                    }
+                    if (!isPrivate && item != null) {
+                        MoreOptionTile(Icons.Rounded.CameraAlt, "Screenshot", false, Modifier.weight(1f)) {
+                            showMoreSheet = false
+                            coroutineScope.launch {
+                                val saved = FramePreviewHelper.saveScreenshot(
+                                    context = context,
+                                    uriString = item.uriString,
+                                    title = item.title,
+                                    positionMs = playbackState.positionMs,
+                                )
+                                Toast.makeText(
+                                    context,
+                                    if (saved) "Screenshot saved to Pictures/VortexPlay" else "Could not capture frame",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
                     }
                     MoreOptionTile(Icons.Rounded.Info, "Media Info", false, Modifier.weight(1f)) { showMoreSheet = false; showInfoSheet = true }
                 }
@@ -1186,17 +1217,11 @@ fun VideoPlayerScreen(
     }
 
     if (showSleepSheet) {
-        ModalBottomSheet(onDismissRequest = { showSleepSheet = false }) {
-            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Sleep Timer", style = MaterialTheme.typography.headlineSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = playbackState.sleepTimerRemainingMs == null, onClick = { onSetSleepMinutes(null); showSleepSheet = false }, label = { Text("Off") })
-                    listOf(10, 15, 30, 45, 60, 90).forEach { mins ->
-                        FilterChip(selected = false, onClick = { onSetSleepMinutes(mins); showSleepSheet = false }, label = { Text("$mins min") })
-                    }
-                }
-            }
-        }
+        SleepTimerSheet(
+            activeRemainingMs = playbackState.sleepTimerRemainingMs,
+            onSetMinutes = onSetSleepMinutes,
+            onDismiss = { showSleepSheet = false },
+        )
     }
 
     if (showQueueSheet) {

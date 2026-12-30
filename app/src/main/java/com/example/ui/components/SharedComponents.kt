@@ -201,9 +201,12 @@ fun MediaThumbnail(
         modifier = baseModifier.background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val imageLoader = remember(context) { com.example.VortexApp.getImageLoader(context) }
         AsyncImage(
             model = thumbFile ?: fallbackRes,
             contentDescription = item.title,
+            imageLoader = imageLoader,
             placeholder = previewPainter,
             error = previewPainter,
             contentScale = ContentScale.Crop,
@@ -241,26 +244,36 @@ fun MiniAudioPlayerBar(
         (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
+    val expressive = LocalVortexExpressive.current
+    val blurEnabled = LocalVortexUiBlur.current && !liteMode
+    val barShape = RoundedCornerShape(if (expressive) 28.dp else 18.dp)
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(barShape)
             .clickable(onClick = onOpenFullPlayer)
             .border(
-                0.8.dp,
+                if (expressive) 1.dp else 0.8.dp,
                 Brush.horizontalGradient(
                     listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.3f),
+                        MaterialTheme.colorScheme.primary.copy(alpha = if (expressive) 0.62f else 0.45f),
+                        MaterialTheme.colorScheme.secondary.copy(alpha = if (expressive) 0.44f else 0.30f),
                     )
                 ),
-                RoundedCornerShape(18.dp),
+                barShape,
             )
             .testTag("mini_audio_player_bar"),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-        tonalElevation = if (liteMode) 0.dp else 6.dp,
+        color = if (blurEnabled) Color.Transparent else vortexGlassColor(MaterialTheme.colorScheme.surfaceContainerHigh, false, expressive),
+        tonalElevation = if (liteMode || blurEnabled) 0.dp else 6.dp,
     ) {
+        FrostedGlassBackdrop(
+            enabled = blurEnabled,
+            tintPrimary = MaterialTheme.colorScheme.primary,
+            tintSecondary = MaterialTheme.colorScheme.secondary,
+            surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
         Column {
             Row(
                 modifier = Modifier
@@ -338,6 +351,7 @@ fun MiniAudioPlayerBar(
                 color = MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
             )
+        }
         }
     }
 }
@@ -442,22 +456,37 @@ fun EqualizerBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                EqPreset.entries.filter { it != EqPreset.CUSTOM }.forEach { preset ->
+                EqPreset.entries.forEach { preset ->
                     val selected = settings.eqPreset == preset
                     FilterChip(
                         selected = selected,
                         onClick = {
                             onUpdateSettings {
+                                val targetBands = if (preset == EqPreset.CUSTOM) it.customEqBandGainsMb else preset.gainsMb
                                 it.copy(
                                     eqEnabled = true,
                                     eqPreset = preset,
-                                    eqBandGainsMb = preset.gainsMb,
+                                    eqBandGainsMb = targetBands,
                                 )
                             }
                         },
                         label = { Text(preset.label, style = MaterialTheme.typography.labelLarge) },
                     )
                 }
+            }
+            TextButton(
+                onClick = {
+                    onUpdateSettings {
+                        it.copy(
+                            eqEnabled = true,
+                            eqPreset = EqPreset.CUSTOM,
+                            customEqBandGainsMb = it.eqBandGainsMb,
+                        )
+                    }
+                },
+                modifier = Modifier.testTag("eq_save_custom_button"),
+            ) {
+                Text("Save Current Curve as Custom Preset")
             }
 
             // 5-band sliders

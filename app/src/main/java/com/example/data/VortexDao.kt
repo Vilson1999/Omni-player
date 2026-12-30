@@ -27,6 +27,9 @@ interface VortexDao {
     @Query("SELECT * FROM media_items WHERE uriString = :uri LIMIT 1")
     suspend fun getMediaByUri(uri: String): MediaItemEntity?
 
+    @Query("SELECT * FROM media_items WHERE isPrivateVault = 0")
+    suspend fun getAllPublicMedia(): List<MediaItemEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMedia(item: MediaItemEntity)
 

@@ -13,67 +13,153 @@ import org.json.JSONObject
  */
 object SettingsBackupHelper {
 
+    fun encodeSettingsJson(s: AppSettings): String {
+        val json = JSONObject().apply {
+            put("app", "VortexPlay")
+            put("version", 2)
+            put("themeMode", s.themeMode.name)
+            put("amoledBlack", s.amoledBlack)
+            put("colorPalette", s.colorPalette.name)
+            put("dynamicColor", s.dynamicColor)
+            put("material3Expressive", s.material3Expressive)
+            put("uiBlurEnabled", s.uiBlurEnabled)
+            put("bottomBarTabs", JSONArray(BottomBarConfig.sanitize(s.bottomBarTabs)))
+            put("performanceMode", s.performanceMode.name)
+            put("musicTabFirst", s.musicTabFirst)
+            put("controlAnimationStyle", s.controlAnimationStyle.name)
+            put("longPressBoostSpeed", s.longPressBoostSpeed.toDouble())
+            put("showFrameStepButtons", s.showFrameStepButtons)
+            put("showOsdCodecStrip", s.showOsdCodecStrip)
+            put("controlsAutoHideSec", s.controlsAutoHideSec)
+            put("showClockAndBattery", s.showClockAndBattery)
+            put("showRemainingTime", s.showRemainingTime)
+            put("gridView", s.gridView)
+            put("showCodecBadges", s.showCodecBadges)
+            put("keepScreenOn", s.keepScreenOn)
+            put("decoderMode", s.decoderMode.name)
+            put("preferFfmpegAudio", s.preferFfmpegAudio)
+            put("decoderFallback", s.decoderFallback)
+            put("asyncCodecQueueing", s.asyncCodecQueueing)
+            put("fastKeyframeSeek", s.fastKeyframeSeek)
+            put("defaultAspectRatio", s.defaultAspectRatio.name)
+            put("resumePlayback", s.resumePlayback)
+            put("autoPlayNext", s.autoPlayNext)
+            put("gestureControls", s.gestureControls)
+            put("gestureBrightness", s.gestureBrightness)
+            put("gestureVolume", s.gestureVolume)
+            put("gestureSeek", s.gestureSeek)
+            put("gesturePinchZoom", s.gesturePinchZoom)
+            put("seekSwipeRangeSec", s.seekSwipeRangeSec)
+            put("maxVolumeBoostPercent", s.maxVolumeBoostPercent)
+            put("doubleTapSeekSec", s.doubleTapSeekSec)
+            put("defaultSpeed", s.defaultSpeed.toDouble())
+            put("autoLoadSubtitles", s.autoLoadSubtitles)
+            put("subtitleFontSizeSp", s.subtitleFontSizeSp.toDouble())
+            put("subtitleColorPreset", s.subtitleColorPreset.name)
+            put("subtitleBgOpacity", s.subtitleBgOpacity.toDouble())
+            put("subtitleEdgeStyle", s.subtitleEdgeStyle.name)
+            put("defaultSubtitleDelayMs", s.defaultSubtitleDelayMs)
+            put("audioOffload", s.audioOffload)
+            put("backgroundVideoAudio", s.backgroundVideoAudio)
+            put("skipSilence", s.skipSilence)
+            put("defaultAudioDelayMs", s.defaultAudioDelayMs)
+            put("loudnessBoostEnabled", s.loudnessBoostEnabled)
+            put("loudnessBoostMb", s.loudnessBoostMb)
+            put("eqEnabled", s.eqEnabled)
+            put("eqPreset", s.eqPreset.name)
+            put("eqBandGainsMb", JSONArray(s.eqBandGainsMb))
+            put("customEqBandGainsMb", JSONArray(s.customEqBandGainsMb))
+            put("bassBoostStrength", s.bassBoostStrength)
+            put("virtualizerStrength", s.virtualizerStrength)
+            put("vaultAutoLockOnExit", s.vaultAutoLockOnExit)
+            put("vaultFlagSecure", s.vaultFlagSecure)
+            put("vaultBiometricEnabled", s.vaultBiometricEnabled)
+        }
+        return json.toString(2)
+    }
+
+    fun decodeSettingsJson(raw: String, base: AppSettings): AppSettings? = runCatching {
+        val j = JSONObject(raw)
+        val bandsArr = j.optJSONArray("eqBandGainsMb")
+        val bands = if (bandsArr != null && bandsArr.length() == 5) {
+            List(5) { i -> bandsArr.optInt(i, 0) }
+        } else base.eqBandGainsMb
+        val customArr = j.optJSONArray("customEqBandGainsMb")
+        val customBands = if (customArr != null && customArr.length() == 5) {
+            List(5) { i -> customArr.optInt(i, 0) }
+        } else base.customEqBandGainsMb
+
+        val tabsArr = j.optJSONArray("bottomBarTabs")
+        val tabs = if (tabsArr != null && tabsArr.length() > 0) {
+            BottomBarConfig.sanitize(List(tabsArr.length()) { i -> tabsArr.optString(i) })
+        } else base.bottomBarTabs
+
+        base.copy(
+            themeMode = enumOr(j.optString("themeMode"), base.themeMode),
+            amoledBlack = j.optBoolean("amoledBlack", base.amoledBlack),
+            colorPalette = enumOr(j.optString("colorPalette"), base.colorPalette),
+            dynamicColor = j.optBoolean("dynamicColor", base.dynamicColor),
+            material3Expressive = j.optBoolean("material3Expressive", base.material3Expressive),
+            uiBlurEnabled = j.optBoolean("uiBlurEnabled", base.uiBlurEnabled),
+            bottomBarTabs = tabs,
+            performanceMode = enumOr(j.optString("performanceMode"), base.performanceMode),
+            musicTabFirst = j.optBoolean("musicTabFirst", base.musicTabFirst),
+            controlAnimationStyle = enumOr(j.optString("controlAnimationStyle"), base.controlAnimationStyle),
+            longPressBoostSpeed = j.optDouble("longPressBoostSpeed", base.longPressBoostSpeed.toDouble()).toFloat().coerceIn(1.25f, 4f),
+            showFrameStepButtons = j.optBoolean("showFrameStepButtons", base.showFrameStepButtons),
+            showOsdCodecStrip = j.optBoolean("showOsdCodecStrip", base.showOsdCodecStrip),
+            controlsAutoHideSec = j.optInt("controlsAutoHideSec", base.controlsAutoHideSec).coerceIn(2, 15),
+            showClockAndBattery = j.optBoolean("showClockAndBattery", base.showClockAndBattery),
+            showRemainingTime = j.optBoolean("showRemainingTime", base.showRemainingTime),
+            gridView = j.optBoolean("gridView", base.gridView),
+            showCodecBadges = j.optBoolean("showCodecBadges", base.showCodecBadges),
+            keepScreenOn = j.optBoolean("keepScreenOn", base.keepScreenOn),
+            decoderMode = enumOr(j.optString("decoderMode"), base.decoderMode),
+            preferFfmpegAudio = j.optBoolean("preferFfmpegAudio", base.preferFfmpegAudio),
+            decoderFallback = j.optBoolean("decoderFallback", base.decoderFallback),
+            asyncCodecQueueing = j.optBoolean("asyncCodecQueueing", base.asyncCodecQueueing),
+            fastKeyframeSeek = j.optBoolean("fastKeyframeSeek", base.fastKeyframeSeek),
+            defaultAspectRatio = enumOr(j.optString("defaultAspectRatio"), base.defaultAspectRatio),
+            resumePlayback = j.optBoolean("resumePlayback", base.resumePlayback),
+            autoPlayNext = j.optBoolean("autoPlayNext", base.autoPlayNext),
+            gestureControls = j.optBoolean("gestureControls", base.gestureControls),
+            gestureBrightness = j.optBoolean("gestureBrightness", base.gestureBrightness),
+            gestureVolume = j.optBoolean("gestureVolume", base.gestureVolume),
+            gestureSeek = j.optBoolean("gestureSeek", base.gestureSeek),
+            gesturePinchZoom = j.optBoolean("gesturePinchZoom", base.gesturePinchZoom),
+            seekSwipeRangeSec = j.optInt("seekSwipeRangeSec", base.seekSwipeRangeSec).coerceIn(15, 240),
+            maxVolumeBoostPercent = j.optInt("maxVolumeBoostPercent", base.maxVolumeBoostPercent).coerceIn(100, 200),
+            doubleTapSeekSec = j.optInt("doubleTapSeekSec", base.doubleTapSeekSec).coerceIn(5, 60),
+            defaultSpeed = j.optDouble("defaultSpeed", base.defaultSpeed.toDouble()).toFloat().coerceIn(0.25f, 4f),
+            autoLoadSubtitles = j.optBoolean("autoLoadSubtitles", base.autoLoadSubtitles),
+            subtitleFontSizeSp = j.optDouble("subtitleFontSizeSp", base.subtitleFontSizeSp.toDouble()).toFloat().coerceIn(12f, 32f),
+            subtitleColorPreset = enumOr(j.optString("subtitleColorPreset"), base.subtitleColorPreset),
+            subtitleBgOpacity = j.optDouble("subtitleBgOpacity", base.subtitleBgOpacity.toDouble()).toFloat().coerceIn(0f, 1f),
+            subtitleEdgeStyle = enumOr(j.optString("subtitleEdgeStyle"), base.subtitleEdgeStyle),
+            defaultSubtitleDelayMs = j.optLong("defaultSubtitleDelayMs", base.defaultSubtitleDelayMs).coerceIn(-10_000L, 10_000L),
+            audioOffload = j.optBoolean("audioOffload", base.audioOffload),
+            backgroundVideoAudio = j.optBoolean("backgroundVideoAudio", base.backgroundVideoAudio),
+            skipSilence = j.optBoolean("skipSilence", base.skipSilence),
+            defaultAudioDelayMs = j.optLong("defaultAudioDelayMs", base.defaultAudioDelayMs).coerceIn(-5_000L, 5_000L),
+            loudnessBoostEnabled = j.optBoolean("loudnessBoostEnabled", base.loudnessBoostEnabled),
+            loudnessBoostMb = j.optInt("loudnessBoostMb", base.loudnessBoostMb).coerceIn(0, 1200),
+            eqEnabled = j.optBoolean("eqEnabled", base.eqEnabled),
+            eqPreset = enumOr(j.optString("eqPreset"), base.eqPreset),
+            eqBandGainsMb = bands,
+            customEqBandGainsMb = customBands,
+            bassBoostStrength = j.optInt("bassBoostStrength", base.bassBoostStrength).coerceIn(0, 1000),
+            virtualizerStrength = j.optInt("virtualizerStrength", base.virtualizerStrength).coerceIn(0, 1000),
+            vaultAutoLockOnExit = j.optBoolean("vaultAutoLockOnExit", base.vaultAutoLockOnExit),
+            vaultFlagSecure = j.optBoolean("vaultFlagSecure", base.vaultFlagSecure),
+            vaultBiometricEnabled = j.optBoolean("vaultBiometricEnabled", base.vaultBiometricEnabled),
+        )
+    }.getOrNull()
+
     suspend fun exportToUri(context: Context, uri: Uri, s: AppSettings): Boolean =
         withContext(Dispatchers.IO) {
             runCatching {
-                val json = JSONObject().apply {
-                    put("app", "VortexPlay")
-                    put("version", 1)
-                    put("themeMode", s.themeMode.name)
-                    put("amoledBlack", s.amoledBlack)
-                    put("colorPalette", s.colorPalette.name)
-                    put("dynamicColor", s.dynamicColor)
-                    put("performanceMode", s.performanceMode.name)
-                    put("musicTabFirst", s.musicTabFirst)
-                    put("controlAnimationStyle", s.controlAnimationStyle.name)
-                    put("longPressBoostSpeed", s.longPressBoostSpeed.toDouble())
-                    put("showFrameStepButtons", s.showFrameStepButtons)
-                    put("showOsdCodecStrip", s.showOsdCodecStrip)
-                    put("controlsAutoHideSec", s.controlsAutoHideSec)
-                    put("showClockAndBattery", s.showClockAndBattery)
-                    put("showRemainingTime", s.showRemainingTime)
-                    put("gridView", s.gridView)
-                    put("showCodecBadges", s.showCodecBadges)
-                    put("keepScreenOn", s.keepScreenOn)
-                    put("decoderMode", s.decoderMode.name)
-                    put("preferFfmpegAudio", s.preferFfmpegAudio)
-                    put("decoderFallback", s.decoderFallback)
-                    put("asyncCodecQueueing", s.asyncCodecQueueing)
-                    put("fastKeyframeSeek", s.fastKeyframeSeek)
-                    put("defaultAspectRatio", s.defaultAspectRatio.name)
-                    put("resumePlayback", s.resumePlayback)
-                    put("autoPlayNext", s.autoPlayNext)
-                    put("gestureControls", s.gestureControls)
-                    put("gestureBrightness", s.gestureBrightness)
-                    put("gestureVolume", s.gestureVolume)
-                    put("gestureSeek", s.gestureSeek)
-                    put("gesturePinchZoom", s.gesturePinchZoom)
-                    put("seekSwipeRangeSec", s.seekSwipeRangeSec)
-                    put("maxVolumeBoostPercent", s.maxVolumeBoostPercent)
-                    put("doubleTapSeekSec", s.doubleTapSeekSec)
-                    put("defaultSpeed", s.defaultSpeed.toDouble())
-                    put("autoLoadSubtitles", s.autoLoadSubtitles)
-                    put("subtitleFontSizeSp", s.subtitleFontSizeSp.toDouble())
-                    put("subtitleColorPreset", s.subtitleColorPreset.name)
-                    put("subtitleBgOpacity", s.subtitleBgOpacity.toDouble())
-                    put("subtitleEdgeStyle", s.subtitleEdgeStyle.name)
-                    put("defaultSubtitleDelayMs", s.defaultSubtitleDelayMs)
-                    put("audioOffload", s.audioOffload)
-                    put("backgroundVideoAudio", s.backgroundVideoAudio)
-                    put("skipSilence", s.skipSilence)
-                    put("defaultAudioDelayMs", s.defaultAudioDelayMs)
-                    put("loudnessBoostEnabled", s.loudnessBoostEnabled)
-                    put("loudnessBoostMb", s.loudnessBoostMb)
-                    put("eqEnabled", s.eqEnabled)
-                    put("eqPreset", s.eqPreset.name)
-                    put("eqBandGainsMb", JSONArray(s.eqBandGainsMb))
-                    put("bassBoostStrength", s.bassBoostStrength)
-                    put("virtualizerStrength", s.virtualizerStrength)
-                    put("vaultAutoLockOnExit", s.vaultAutoLockOnExit)
-                    put("vaultFlagSecure", s.vaultFlagSecure)
-                }
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
-                    it.write(json.toString(2))
+                    it.write(encodeSettingsJson(s))
                 } ?: return@runCatching false
                 true
             }.getOrDefault(false)
@@ -84,66 +170,7 @@ object SettingsBackupHelper {
             runCatching {
                 val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     ?: return@runCatching null
-                val j = JSONObject(raw)
-                val bandsArr = j.optJSONArray("eqBandGainsMb")
-                val bands = if (bandsArr != null && bandsArr.length() == 5) {
-                    List(5) { i -> bandsArr.optInt(i, 0) }
-                } else base.eqBandGainsMb
-
-                base.copy(
-                    themeMode = enumOr(j.optString("themeMode"), base.themeMode),
-                    amoledBlack = j.optBoolean("amoledBlack", base.amoledBlack),
-                    colorPalette = enumOr(j.optString("colorPalette"), base.colorPalette),
-                    dynamicColor = j.optBoolean("dynamicColor", base.dynamicColor),
-                    performanceMode = enumOr(j.optString("performanceMode"), base.performanceMode),
-                    musicTabFirst = j.optBoolean("musicTabFirst", base.musicTabFirst),
-                    controlAnimationStyle = enumOr(j.optString("controlAnimationStyle"), base.controlAnimationStyle),
-                    longPressBoostSpeed = j.optDouble("longPressBoostSpeed", base.longPressBoostSpeed.toDouble()).toFloat().coerceIn(1.25f, 4f),
-                    showFrameStepButtons = j.optBoolean("showFrameStepButtons", base.showFrameStepButtons),
-                    showOsdCodecStrip = j.optBoolean("showOsdCodecStrip", base.showOsdCodecStrip),
-                    controlsAutoHideSec = j.optInt("controlsAutoHideSec", base.controlsAutoHideSec).coerceIn(2, 15),
-                    showClockAndBattery = j.optBoolean("showClockAndBattery", base.showClockAndBattery),
-                    showRemainingTime = j.optBoolean("showRemainingTime", base.showRemainingTime),
-                    gridView = j.optBoolean("gridView", base.gridView),
-                    showCodecBadges = j.optBoolean("showCodecBadges", base.showCodecBadges),
-                    keepScreenOn = j.optBoolean("keepScreenOn", base.keepScreenOn),
-                    decoderMode = enumOr(j.optString("decoderMode"), base.decoderMode),
-                    preferFfmpegAudio = j.optBoolean("preferFfmpegAudio", base.preferFfmpegAudio),
-                    decoderFallback = j.optBoolean("decoderFallback", base.decoderFallback),
-                    asyncCodecQueueing = j.optBoolean("asyncCodecQueueing", base.asyncCodecQueueing),
-                    fastKeyframeSeek = j.optBoolean("fastKeyframeSeek", base.fastKeyframeSeek),
-                    defaultAspectRatio = enumOr(j.optString("defaultAspectRatio"), base.defaultAspectRatio),
-                    resumePlayback = j.optBoolean("resumePlayback", base.resumePlayback),
-                    autoPlayNext = j.optBoolean("autoPlayNext", base.autoPlayNext),
-                    gestureControls = j.optBoolean("gestureControls", base.gestureControls),
-                    gestureBrightness = j.optBoolean("gestureBrightness", base.gestureBrightness),
-                    gestureVolume = j.optBoolean("gestureVolume", base.gestureVolume),
-                    gestureSeek = j.optBoolean("gestureSeek", base.gestureSeek),
-                    gesturePinchZoom = j.optBoolean("gesturePinchZoom", base.gesturePinchZoom),
-                    seekSwipeRangeSec = j.optInt("seekSwipeRangeSec", base.seekSwipeRangeSec).coerceIn(15, 240),
-                    maxVolumeBoostPercent = j.optInt("maxVolumeBoostPercent", base.maxVolumeBoostPercent).coerceIn(100, 200),
-                    doubleTapSeekSec = j.optInt("doubleTapSeekSec", base.doubleTapSeekSec).coerceIn(5, 60),
-                    defaultSpeed = j.optDouble("defaultSpeed", base.defaultSpeed.toDouble()).toFloat().coerceIn(0.25f, 4f),
-                    autoLoadSubtitles = j.optBoolean("autoLoadSubtitles", base.autoLoadSubtitles),
-                    subtitleFontSizeSp = j.optDouble("subtitleFontSizeSp", base.subtitleFontSizeSp.toDouble()).toFloat().coerceIn(12f, 32f),
-                    subtitleColorPreset = enumOr(j.optString("subtitleColorPreset"), base.subtitleColorPreset),
-                    subtitleBgOpacity = j.optDouble("subtitleBgOpacity", base.subtitleBgOpacity.toDouble()).toFloat().coerceIn(0f, 1f),
-                    subtitleEdgeStyle = enumOr(j.optString("subtitleEdgeStyle"), base.subtitleEdgeStyle),
-                    defaultSubtitleDelayMs = j.optLong("defaultSubtitleDelayMs", base.defaultSubtitleDelayMs).coerceIn(-10_000L, 10_000L),
-                    audioOffload = j.optBoolean("audioOffload", base.audioOffload),
-                    backgroundVideoAudio = j.optBoolean("backgroundVideoAudio", base.backgroundVideoAudio),
-                    skipSilence = j.optBoolean("skipSilence", base.skipSilence),
-                    defaultAudioDelayMs = j.optLong("defaultAudioDelayMs", base.defaultAudioDelayMs).coerceIn(-5_000L, 5_000L),
-                    loudnessBoostEnabled = j.optBoolean("loudnessBoostEnabled", base.loudnessBoostEnabled),
-                    loudnessBoostMb = j.optInt("loudnessBoostMb", base.loudnessBoostMb).coerceIn(0, 1200),
-                    eqEnabled = j.optBoolean("eqEnabled", base.eqEnabled),
-                    eqPreset = enumOr(j.optString("eqPreset"), base.eqPreset),
-                    eqBandGainsMb = bands,
-                    bassBoostStrength = j.optInt("bassBoostStrength", base.bassBoostStrength).coerceIn(0, 1000),
-                    virtualizerStrength = j.optInt("virtualizerStrength", base.virtualizerStrength).coerceIn(0, 1000),
-                    vaultAutoLockOnExit = j.optBoolean("vaultAutoLockOnExit", base.vaultAutoLockOnExit),
-                    vaultFlagSecure = j.optBoolean("vaultFlagSecure", base.vaultFlagSecure),
-                )
+                decodeSettingsJson(raw, base)
             }.getOrNull()
         }
 

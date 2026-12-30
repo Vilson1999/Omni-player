@@ -2,6 +2,9 @@ name: Build & Release APKs (Debug Signed)
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
@@ -14,10 +17,74 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
+  meta:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
+    outputs:
+      app_name: ${{ steps.extract.outputs.app_name }}
+      version: ${{ steps.extract.outputs.version }}
+      tag: ${{ steps.extract.outputs.tag }}
+      media3_nextlib: ${{ steps.extract.outputs.media3_nextlib }}
+      nextlib_ver: ${{ steps.extract.outputs.nextlib_ver }}
+      media3_jellyfin: ${{ steps.extract.outputs.media3_jellyfin }}
+      jellyfin_ver: ${{ steps.extract.outputs.jellyfin_ver }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            settings.gradle.kts
+            app/build.gradle.kts
+            gradle/libs.versions.toml
+          sparse-checkout-cone-mode: false
+
+      - name: Extract app name, exact versions, and release tag
+        id: extract
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          APP_NAME=$(grep -oP 'rootProject\.name\s*=\s*"\K[^"]+' settings.gradle.kts | head -n1 | tr ' ' '-')
+          APP_NAME="${APP_NAME:-VortexPlay}"
+          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
+          VERSION="${VERSION:-1.0}"
+          MEDIA3_NEXTLIB=$(grep -oP '^media3\s*=\s*"\K[^"]+' gradle/libs.versions.toml | head -n1)
+          NEXTLIB_VER=$(grep -oP '^nextlibMedia3Ext\s*=\s*"\K[^"]+' gradle/libs.versions.toml | head -n1)
+          MEDIA3_JELLYFIN=$(grep -oP '^media3Jellyfin\s*=\s*"\K[^"]+' gradle/libs.versions.toml | head -n1)
+          JELLYFIN_VER=$(grep -oP '^jellyfinFfmpeg\s*=\s*"\K[^"]+' gradle/libs.versions.toml | head -n1)
+
+          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="v${VERSION}"
+          fi
+
+          echo "app_name=${APP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "media3_nextlib=${MEDIA3_NEXTLIB}" >> "$GITHUB_OUTPUT"
+          echo "nextlib_ver=${NEXTLIB_VER}" >> "$GITHUB_OUTPUT"
+          echo "media3_jellyfin=${MEDIA3_JELLYFIN}" >> "$GITHUB_OUTPUT"
+          echo "jellyfin_ver=${JELLYFIN_VER}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine_id: nextlib
+            engine_title: NextLib
+          - engine_id: jellyfin
+            engine_title: Jellyfin
 
     steps:
       - name: Checkout repository
@@ -36,72 +103,39 @@ jobs:
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "${SDK_ROOT}/platform-tools" >> "$GITHUB_PATH"
 
-          SDKMANAGER=$(find "${SDK_ROOT}/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n1 || true)
-          if [ -n "$SDKMANAGER" ]; then
-            SDKMANAGER_DIR=$(dirname "$SDKMANAGER")
-            echo "$SDKMANAGER_DIR" >> "$GITHUB_PATH"
-            echo "Using sdkmanager: $SDKMANAGER"
-
-            # Accept SDK licenses safely (ignore SIGPIPE from yes)
-            { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
-
-            # Install API 37 platform & build-tools if missing; AGP auto-downloads as fallback
-            if [ ! -d "${SDK_ROOT}/platforms/android-37" ] && [ ! -d "${SDK_ROOT}/platforms/android-37.0" ]; then
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37.0" \
-                || "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37" \
-                || echo "Warning: platform-37 preinstall skipped; Gradle/AGP will download it."
-            fi
-          else
-            echo "Warning: sdkmanager not found under ${SDK_ROOT}/cmdline-tools; relying on preinstalled SDK."
-          fi
-
-          # Ensure standard Android SDK license hashes exist as a fallback for AGP auto-download
+          # Ensure standard Android SDK license hashes exist as a fast fallback for AGP
           mkdir -p "${SDK_ROOT}/licenses"
           printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n' \
             >> "${SDK_ROOT}/licenses/android-sdk-license"
           printf '\n84831b9409646a918e30573bab4c9c91346d8abd\n' \
             >> "${SDK_ROOT}/licenses/android-sdk-preview-license"
 
-          echo "Installed platforms:"
-          ls -1 "${SDK_ROOT}/platforms" 2>/dev/null || true
-          echo "Installed build-tools:"
-          ls -1 "${SDK_ROOT}/build-tools" 2>/dev/null || true
+          # Only invoke sdkmanager if API 37 platform is actually missing
+          if [ ! -d "${SDK_ROOT}/platforms/android-37" ] && [ ! -d "${SDK_ROOT}/platforms/android-37.0" ]; then
+            SDKMANAGER=$(find "${SDK_ROOT}/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n1 || true)
+            if [ -n "$SDKMANAGER" ]; then
+              { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37.0" \
+                || "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37" \
+                || echo "Warning: platform-37 preinstall skipped; Gradle/AGP will download it."
+            fi
+          fi
 
-      - name: Set up Gradle
+      - name: Set up Gradle (with build & dependency cache)
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-provider: basic
+          gradle-home-cache-cleanup: true
 
       - name: Make gradlew executable
         run: chmod +x gradlew
-
-      - name: Extract app name, version, and release tag
-        id: meta
-        env:
-          INPUT_TAG: ${{ inputs.release_tag }}
-        run: |
-          APP_NAME=$(grep -oP 'rootProject\.name\s*=\s*"\K[^"]+' settings.gradle.kts | head -n1 | tr ' ' '-')
-          APP_NAME="${APP_NAME:-VortexPlay}"
-          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
-          VERSION="${VERSION:-1.0}"
-          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            TAG="${{ github.ref_name }}"
-          elif [ -n "$INPUT_TAG" ]; then
-            TAG="$INPUT_TAG"
-          else
-            TAG="v${VERSION}"
-          fi
-          echo "app_name=${APP_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Detected ${APP_NAME} v${VERSION} (tag: ${TAG})"
 
       - name: Prepare debug keystore
         run: |
           KEYSTORE="${{ github.workspace }}/debug.keystore"
           if [ -s "${{ github.workspace }}/debug.keystore.base64" ]; then
-            echo "Decoding repository debug.keystore.base64..."
             tr -d '\r\n ' < "${{ github.workspace }}/debug.keystore.base64" | base64 -d > "$KEYSTORE"
           elif [ ! -s "$KEYSTORE" ]; then
-            echo "Generating standard Android debug keystore..."
             keytool -genkeypair -v \
               -keystore "$KEYSTORE" \
               -storepass android \
@@ -112,45 +146,61 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          keytool -list -keystore "$KEYSTORE" -storepass android -alias androiddebugkey
 
-      - name: Build compressed Release APKs (Arm64, Arm, Universal)
+      - name: Build compressed ${{ matrix.engine_title }} Release APKs (Arm64, Arm, Universal)
         run: |
           ./gradlew :app:assembleRelease \
+            -PcodecEngine="${{ matrix.engine_id }}" \
             -PenableAbiSplits=true \
             -Pandroid.injected.signing.store.file="${{ github.workspace }}/debug.keystore" \
             -Pandroid.injected.signing.store.password=android \
             -Pandroid.injected.signing.key.alias=androiddebugkey \
             -Pandroid.injected.signing.key.password=android \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            --parallel \
+            --build-cache \
+            --configuration-cache \
             --no-daemon \
             --stacktrace
 
-      - name: Rename APKs and verify debug signatures
+      - name: Rename, verify signatures, and check offline manifest
         run: |
           OUT_DIR="app/build/outputs/apk/release"
-          APP_NAME="${{ steps.meta.outputs.app_name }}"
-          VERSION="${{ steps.meta.outputs.version }}"
-          DIST_DIR="dist"
+          APP_NAME="${{ needs.meta.outputs.app_name }}"
+          VERSION="${{ needs.meta.outputs.version }}"
+          ENGINE_TITLE="${{ matrix.engine_title }}"
+          DIST_DIR="dist-${{ matrix.engine_id }}"
+          KEYSTORE="${{ github.workspace }}/debug.keystore"
           rm -rf "$DIST_DIR"
           mkdir -p "$DIST_DIR"
 
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           APKSIGNER=$(find "$SDK_ROOT/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -n1)
           ZIPALIGN=$(find "$SDK_ROOT/build-tools" -type f -name zipalign 2>/dev/null | sort -V | tail -n1)
-          KEYSTORE="${{ github.workspace }}/debug.keystore"
 
           if [ -z "$APKSIGNER" ] || [ -z "$ZIPALIGN" ]; then
             echo "::error::apksigner or zipalign not found under ${SDK_ROOT}/build-tools"
             exit 1
           fi
 
+          find_apk() {
+            local abi="$1"
+            if [ -f "${OUT_DIR}/app-${abi}-release.apk" ]; then
+              echo "${OUT_DIR}/app-${abi}-release.apk"
+            elif [ -f "${OUT_DIR}/app-${abi}-release-unsigned.apk" ]; then
+              echo "${OUT_DIR}/app-${abi}-release-unsigned.apk"
+            else
+              echo ""
+            fi
+          }
+
           process_apk() {
             local src="$1"
-            local label="$2"
-            local dst="${DIST_DIR}/${APP_NAME}-${VERSION}-${label}.apk"
+            local abi_label="$2"
+            local dst="${DIST_DIR}/${APP_NAME}-${ENGINE_TITLE}-${VERSION}-${abi_label}.apk"
 
             if [ -z "$src" ] || [ ! -f "$src" ]; then
-              echo "::error::Expected APK not found for ${label}"
+              echo "::error::Expected APK not found for ${ENGINE_TITLE} ${abi_label}"
               ls -la "$OUT_DIR"
               exit 1
             fi
@@ -158,7 +208,6 @@ jobs:
             cp "$src" "$dst"
 
             if ! "$APKSIGNER" verify --min-sdk-version 28 --print-certs "$dst" > /dev/null 2>&1; then
-              echo "Re-aligning and signing ${dst} with debug.keystore..."
               local aligned="${dst}.aligned"
               "$ZIPALIGN" -f -p 4 "$dst" "$aligned"
               mv "$aligned" "$dst"
@@ -177,35 +226,62 @@ jobs:
             "$APKSIGNER" verify --min-sdk-version 28 --print-certs "$dst" | grep -E "DN:|SHA-256"
           }
 
-          find_apk() {
-            local abi="$1"
-            if [ -f "${OUT_DIR}/app-${abi}-release.apk" ]; then
-              echo "${OUT_DIR}/app-${abi}-release.apk"
-            elif [ -f "${OUT_DIR}/app-${abi}-release-unsigned.apk" ]; then
-              echo "${OUT_DIR}/app-${abi}-release-unsigned.apk"
-            else
-              echo ""
-            fi
-          }
-
           process_apk "$(find_apk arm64-v8a)" "Arm64"
           process_apk "$(find_apk armeabi-v7a)" "Arm"
           process_apk "$(find_apk universal)" "universal"
 
-          (cd "$DIST_DIR" && sha256sum *.apk > SHA256SUMS.txt)
+          MANIFEST="app/build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ] && grep -qE "android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE|CHANGE_NETWORK_STATE|CHANGE_WIFI_STATE)" "$MANIFEST"; then
+            echo "::error::Network permission leaked into ${ENGINE_TITLE} release manifest!"
+            grep -n "uses-permission" "$MANIFEST"
+            exit 1
+          fi
+          echo "Offline manifest check passed for ${ENGINE_TITLE}."
           ls -lh "$DIST_DIR"
+
+      - name: Upload ${{ matrix.engine_title }} APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: apks-${{ matrix.engine_id }}
+          path: dist-${{ matrix.engine_id }}/*.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download built APKs from parallel jobs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: apks-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh dist
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: ${{ steps.meta.outputs.app_name }} ${{ steps.meta.outputs.tag }}
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: ${{ needs.meta.outputs.app_name }} ${{ needs.meta.outputs.tag }}
           make_latest: 'true'
           generate_release_notes: true
           body: |
-            100% offline, R8-compressed release APKs signed with the Android debug key (`androiddebugkey`).
+            100% offline, R8-compressed release APKs signed with the Android debug key (`androiddebugkey`). Both editions use separate application IDs and can be installed side-by-side. Always tries `HW` first, then auto-falls back to `HW+SW`, then `SW`.
 
-            - **Arm64 (`arm64-v8a`)**: `${{ steps.meta.outputs.app_name }}-${{ steps.meta.outputs.version }}-Arm64.apk` (recommended for modern 64-bit devices)
-            - **Arm (`armeabi-v7a`)**: `${{ steps.meta.outputs.app_name }}-${{ steps.meta.outputs.version }}-Arm.apk` (older 32-bit devices)
-            - **Universal**: `${{ steps.meta.outputs.app_name }}-${{ steps.meta.outputs.version }}-universal.apk` (all architectures)
+            ### 1. Media3 `${{ needs.meta.outputs.media3_nextlib }}` + NextLib `${{ needs.meta.outputs.nextlib_ver }}` (Video + Audio + dav1d AV1)
+            - **Arm64 (`arm64-v8a`)**: `${{ needs.meta.outputs.app_name }}-NextLib-${{ needs.meta.outputs.version }}-Arm64.apk`
+            - **Arm (`armeabi-v7a`)**: `${{ needs.meta.outputs.app_name }}-NextLib-${{ needs.meta.outputs.version }}-Arm.apk`
+            - **Universal**: `${{ needs.meta.outputs.app_name }}-NextLib-${{ needs.meta.outputs.version }}-universal.apk`
+
+            ### 2. Media3 `${{ needs.meta.outputs.media3_jellyfin }}` + Jellyfin `${{ needs.meta.outputs.jellyfin_ver }}` (Audio + Platform Video)
+            *Note: Jellyfin's official Media3 FFmpeg extension ships audio decoders only; video uses Android hardware/platform decoders.*
+            - **Arm64 (`arm64-v8a`)**: `${{ needs.meta.outputs.app_name }}-Jellyfin-${{ needs.meta.outputs.version }}-Arm64.apk`
+            - **Arm (`armeabi-v7a`)**: `${{ needs.meta.outputs.app_name }}-Jellyfin-${{ needs.meta.outputs.version }}-Arm.apk`
+            - **Universal**: `${{ needs.meta.outputs.app_name }}-Jellyfin-${{ needs.meta.outputs.version }}-universal.apk`
           files: dist/*

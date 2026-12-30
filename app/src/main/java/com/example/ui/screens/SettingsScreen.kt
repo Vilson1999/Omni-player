@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.TouchApp
@@ -92,9 +93,11 @@ import com.example.data.SubtitleEdgeStyle
 import com.example.data.ThemeMode
 import com.example.data.VaultSecurityState
 import com.example.data.formatFileSize
+import com.example.ui.components.BottomBarCustomizationContent
 import com.example.ui.components.CodecBadge
 import com.example.ui.components.EqualizerBottomSheet
 import com.example.ui.components.InfoRow
+import com.example.ui.components.MediaNotificationSettingsContent
 import com.example.ui.theme.TechMonoStyle
 
 enum class SettingsFolder(
@@ -103,8 +106,8 @@ enum class SettingsFolder(
     val icon: ImageVector,
 ) {
     PERFORMANCE("Performance (Normal / Lite)", "2–3 GB RAM Lite mode vs 3 GB+ Normal mode", Icons.Rounded.Bolt),
-    APPEARANCE("Themes & Colors", "Dark/Light, AMOLED black & 8 color palettes", Icons.Rounded.Palette),
-    PLAYER_UI("Player Interface", "Auto-hide delay, clock, battery & timecode", Icons.Rounded.Tune),
+    APPEARANCE("Themes & Colors", "M3 Expressive, UI blur, bottom bar & color palettes", Icons.Rounded.Palette),
+    PLAYER_UI("Player Interface", "Auto-hide, notifications, permissions & clock", Icons.Rounded.Tune),
     VIDEO_DECODER("Video & Decoder", "HW+, FFmpeg, fast seek, speed, aspect ratio", Icons.Rounded.VideoSettings),
     GESTURES("Gestures & Controls", "Brightness, volume boost, seek & pinch zoom", Icons.Rounded.TouchApp),
     SUBTITLES("Subtitles & Captions", "Font size, color, shadow, opacity & delay", Icons.Rounded.Subtitles),
@@ -128,6 +131,7 @@ fun SettingsScreen(
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onLoadCodecs: () -> Unit,
     onClearCache: () -> Unit,
+    onCleanupMissing: () -> Unit,
     onClearHistory: () -> Unit,
     onRemoveVaultPin: () -> Unit,
     onResetSettings: () -> Unit,
@@ -356,16 +360,32 @@ fun SettingsScreen(
                                     checked = settings.dynamicColor,
                                     onCheckedChange = { v -> onUpdateSettings { it.copy(dynamicColor = v) } },
                                 )
+                                SwitchSettingRow(
+                                    title = "Material 3 Expressive (UI & Theme)",
+                                    subtitle = "Bolder Outfit display type, springy pill navigation & richer tinted containers",
+                                    checked = settings.material3Expressive,
+                                    onCheckedChange = { v -> onUpdateSettings { it.copy(material3Expressive = v) } },
+                                )
+                                SwitchSettingRow(
+                                    title = "UI Blur (Frosted Glass)",
+                                    subtitle = "Blur backdrops behind bottom bar & mini player (Android 12+; translucent fallback on API 28–30; auto-off in Lite mode)",
+                                    checked = settings.uiBlurEnabled,
+                                    onCheckedChange = { v -> onUpdateSettings { it.copy(uiBlurEnabled = v) } },
+                                )
+                            }
+                        }
+                        item {
+                            SettingsSectionCard("Home Bottom Bar (Add, Remove, Move)") {
+                                BottomBarCustomizationContent(
+                                    currentTabs = settings.bottomBarTabs,
+                                    onTabsChange = { updated ->
+                                        onUpdateSettings { it.copy(bottomBarTabs = updated) }
+                                    },
+                                )
                             }
                         }
                         item {
                             SettingsSectionCard("Navigation & Animations") {
-                                SwitchSettingRow(
-                                    title = "Audio Tab First (Swap Tabs)",
-                                    subtitle = "Place Audio before Videos in the bottom navigation bar",
-                                    checked = settings.musicTabFirst,
-                                    onCheckedChange = { v -> onUpdateSettings { it.copy(musicTabFirst = v) } },
-                                )
                                 ChipChoiceRow(
                                     "Player Control Animation",
                                     ControlAnimationStyle.entries,
@@ -427,11 +447,22 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                        item {
+                            SettingsSectionCard("Media Notifications & Permissions") {
+                                MediaNotificationSettingsContent()
+                            }
+                        }
                     }
 
                     SettingsFolder.VIDEO_DECODER -> {
                         item {
                             SettingsSectionCard("Hardware Acceleration & Decoder") {
+                                InfoRow("Auto Fallback Order", "HW → HW+SW → SW")
+                                Text(
+                                    "Both NextLib and Jellyfin builds always start with HW decoding first, then auto-switch to HW+SW, then SW if a format or decoder fails.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 DecoderMode.entries.forEach { mode ->
                                     SelectableOptionRow(
                                         title = mode.label,
@@ -442,15 +473,15 @@ fun SettingsScreen(
                                 }
                                 SwitchSettingRow(
                                     title = "Prefer FFmpeg Audio Extension",
-                                    subtitle = "Uses native FFmpeg for AC-3, E-AC-3, DTS, TrueHD, ALAC & Opus",
+                                    subtitle = "Uses native FFmpeg for AC-3, E-AC-3, DTS, TrueHD, ALAC & Opus in HW+SW / SW stages",
                                     checked = settings.preferFfmpegAudio,
                                     onCheckedChange = { v -> onUpdateSettings { it.copy(preferFfmpegAudio = v) } },
                                 )
                                 SwitchSettingRow(
-                                    title = "Decoder Fallback",
-                                    subtitle = "Automatically fall back if hardware codec fails",
-                                    checked = settings.decoderFallback,
-                                    onCheckedChange = { v -> onUpdateSettings { it.copy(decoderFallback = v) } },
+                                    title = "Automatic Decoder Fallback",
+                                    subtitle = "Always enabled: HW → HW+SW → SW",
+                                    checked = true,
+                                    onCheckedChange = { _ -> onUpdateSettings { it.copy(decoderFallback = true) } },
                                 )
                                 SwitchSettingRow(
                                     title = "Async MediaCodec Queueing",
@@ -757,6 +788,12 @@ fun SettingsScreen(
                                     checked = settings.vaultFlagSecure,
                                     onCheckedChange = { v -> onUpdateSettings { it.copy(vaultFlagSecure = v) } },
                                 )
+                                SwitchSettingRow(
+                                    title = "Fingerprint / Biometric Unlock",
+                                    subtitle = "Use device biometrics as a fast alternative to 4-digit PIN",
+                                    checked = settings.vaultBiometricEnabled,
+                                    onCheckedChange = { v -> onUpdateSettings { it.copy(vaultBiometricEnabled = v) } },
+                                )
                                 OutlinedButton(onClick = onClearHistory, modifier = Modifier.fillMaxWidth()) {
                                     Text("Clear Public Playback History")
                                 }
@@ -809,8 +846,10 @@ fun SettingsScreen(
                                 InfoRow("App Name", "VortexPlay")
                                 InfoRow("Version", BuildConfig.VERSION_NAME)
                                 InfoRow("Performance Profile", "${settings.performanceMode.label} (${ramProfile.label})")
-                                InfoRow("Media3 Engine", "1.11.2")
-                                InfoRow("FFmpeg Audio", if (CodecInspector.isFfmpegExtensionAvailable()) CodecInspector.getFfmpegVersion() else "Unavailable")
+                                InfoRow("Media3 Engine", BuildConfig.MEDIA3_VERSION)
+                                InfoRow("Codec Engine", CodecInspector.getCodecEngineLabel())
+                                InfoRow("Video Decoder", CodecInspector.getVideoDecoderSummary())
+                                InfoRow("Audio Extension", if (CodecInspector.isFfmpegExtensionAvailable()) CodecInspector.getFfmpegVersion() else "Unavailable")
                                 InfoRow("Supported ABIs", Build.SUPPORTED_ABIS.joinToString(", "))
                                 InfoRow("Min / Target SDK", "API 28 / API 37")
                                 InfoRow("Thumbnail Cache", formatFileSize(cacheBytes).ifBlank { "0 KB" })
@@ -823,6 +862,14 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                OutlinedButton(
+                                    onClick = onCleanupMissing,
+                                    modifier = Modifier.fillMaxWidth().testTag("cleanup_missing_files_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Remove Missing Library Files")
+                                }
                                 OutlinedButton(onClick = onClearCache, modifier = Modifier.fillMaxWidth()) {
                                     Icon(Icons.Rounded.DeleteSweep, null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))

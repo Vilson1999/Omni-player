@@ -38,8 +38,13 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Restore
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,6 +71,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -95,8 +101,10 @@ fun VaultScreen(
     securityState: VaultSecurityState,
     isUnlocked: Boolean,
     isImporting: Boolean,
+    biometricEnabled: Boolean = false,
     onSetupPin: (pin: String, hint: String) -> Unit,
     onAttemptUnlock: (pin: String, onResult: (Boolean) -> Unit) -> Unit,
+    onBiometricUnlock: () -> Unit = {},
     onLockNow: () -> Unit,
     onImportToVault: (List<android.net.Uri>) -> Unit,
     onOpenVaultMedia: (MediaItemEntity, List<MediaItemEntity>) -> Unit,
@@ -114,7 +122,9 @@ fun VaultScreen(
     } else if (!isUnlocked) {
         VaultPinUnlockScreen(
             securityState = securityState,
+            biometricEnabled = biometricEnabled,
             onAttemptUnlock = onAttemptUnlock,
+            onBiometricUnlock = onBiometricUnlock,
             modifier = modifier,
         )
     } else {
@@ -199,9 +209,12 @@ private fun VaultPinSetupScreen(
                     .clip(RoundedCornerShape(24.dp))
                     .border(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f), RoundedCornerShape(24.dp)),
             ) {
+                val setupContext = androidx.compose.ui.platform.LocalContext.current
+                val setupImageLoader = remember(setupContext) { com.example.VortexApp.getImageLoader(setupContext) }
                 AsyncImage(
                     model = R.drawable.img_vault_banner,
                     contentDescription = "Private Space Vault",
+                    imageLoader = setupImageLoader,
                     placeholder = previewPainter,
                     error = previewPainter,
                     contentScale = ContentScale.Crop,
@@ -274,7 +287,9 @@ private fun VaultPinSetupScreen(
 @Composable
 private fun VaultPinUnlockScreen(
     securityState: VaultSecurityState,
+    biometricEnabled: Boolean,
     onAttemptUnlock: (String, (Boolean) -> Unit) -> Unit,
+    onBiometricUnlock: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var entered by remember { mutableStateOf("") }
@@ -282,9 +297,38 @@ private fun VaultPinUnlockScreen(
     var showHint by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
+    val context = LocalContext.current
     val shake = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val previewPainter = if (LocalInspectionMode.current) painterResource(R.drawable.img_vault_banner) else null
+
+    val canUseBiometric = remember(biometricEnabled, context) {
+        biometricEnabled &&
+            context is FragmentActivity &&
+            BiometricManager.from(context)
+                .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    fun launchBiometricPrompt() {
+        val activity = context as? FragmentActivity ?: return
+        val executor = ContextCompat.getMainExecutor(activity)
+        val prompt = BiometricPrompt(
+            activity,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onBiometricUnlock()
+                }
+            },
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock Private Space")
+            .setSubtitle("Verify your fingerprint or biometric to continue")
+            .setNegativeButtonText("Use PIN")
+            .build()
+        runCatching { prompt.authenticate(info) }
+    }
 
     val lockoutRemainingSec = ((securityState.lockoutUntilEpochMs - nowMs) / 1000L).coerceAtLeast(0L)
     LaunchedEffect(securityState.lockoutUntilEpochMs) {
@@ -333,9 +377,12 @@ private fun VaultPinUnlockScreen(
                     .clip(RoundedCornerShape(24.dp))
                     .border(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f), RoundedCornerShape(24.dp)),
             ) {
+                val lockContext = androidx.compose.ui.platform.LocalContext.current
+                val lockImageLoader = remember(lockContext) { com.example.VortexApp.getImageLoader(lockContext) }
                 AsyncImage(
                     model = R.drawable.img_vault_banner,
                     contentDescription = "Locked Private Space",
+                    imageLoader = lockImageLoader,
                     placeholder = previewPainter,
                     error = previewPainter,
                     contentScale = ContentScale.Crop,
@@ -377,6 +424,17 @@ private fun VaultPinUnlockScreen(
                 Spacer(Modifier.height(8.dp))
                 TextButton(onClick = { showHint = !showHint }) {
                     Text(if (showHint) "Hint: ${securityState.recoveryHint}" else "Show PIN Hint")
+                }
+            }
+            if (canUseBiometric && lockoutRemainingSec == 0L) {
+                Spacer(Modifier.height(4.dp))
+                TextButton(
+                    onClick = ::launchBiometricPrompt,
+                    modifier = Modifier.testTag("vault_biometric_button"),
+                ) {
+                    Icon(Icons.Rounded.Fingerprint, contentDescription = "Unlock with biometrics", modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Use Fingerprint")
                 }
             }
         }

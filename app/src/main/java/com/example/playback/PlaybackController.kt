@@ -1,12 +1,14 @@
 package com.example.playback
 
+import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -24,6 +26,7 @@ import androidx.media3.common.Format
 import com.example.data.ActiveMediaDiagnostics
 import com.example.data.AppSettings
 import com.example.data.CodecInspector
+import com.example.data.DecoderMode
 import com.example.data.MediaItemEntity
 import com.example.data.MediaKind
 import com.example.data.MediaRepository
@@ -67,6 +70,8 @@ data class PlaybackUiState(
     val audioDelayMs: Long = 0L,
     val isMuted: Boolean = false,
     val volumeBoostPercent: Int = 100,
+    val activeDecoderMode: DecoderMode = DecoderMode.HW,
+    val decoderFallbackNotice: String? = null,
 )
 
 @OptIn(UnstableApi::class)
@@ -88,11 +93,20 @@ class PlaybackController(
 
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var fallbackNoticeJob: Job? = null
     private var isUiVisible: Boolean = true
+    private var activeDecoderMode: DecoderMode = DecoderFallbackChain.initialMode()
+    private val attemptedDecoderModes = mutableSetOf(DecoderFallbackChain.initialMode())
     private var lastVideoDecoderName: String = "—"
     private var lastVideoDecoderHw: Boolean? = null
     private var lastAudioDecoderName: String = "—"
     private var droppedFramesCount: Int = 0
+    private var onPlayerSwapped: ((ExoPlayer) -> Unit)? = null
+    private var mediaControllerFuture: ListenableFuture<MediaController>? = null
+
+    fun setPlayerSwappedListener(listener: ((ExoPlayer) -> Unit)?) {
+        onPlayerSwapped = listener
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -118,6 +132,7 @@ class PlaybackController(
             if (playbackState == Player.STATE_READY) {
                 audioFx.attachToSession(player.audioSessionId, currentSettings)
                 refreshTracksAndDiagnostics()
+                checkUnsupportedTracksAndFallback()
             }
             if (playbackState == Player.STATE_ENDED && _state.value.sleepTimerEndOfTrack) {
                 _state.update { it.copy(sleepTimerEndOfTrack = false, sleepTimerRemainingMs = null) }
@@ -154,6 +169,9 @@ class PlaybackController(
 
         override fun onTracksChanged(tracks: Tracks) {
             refreshTracksAndDiagnostics()
+            if (player.playbackState == Player.STATE_READY) {
+                checkUnsupportedTracksAndFallback()
+            }
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
@@ -165,10 +183,18 @@ class PlaybackController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (DecoderFallbackChain.isRecoverableDecoderError(error.errorCode)) {
+                if (tryNextDecoderFallback("decoder error")) {
+                    return
+                }
+            }
             val msg = when (error.errorCode) {
                 PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
                 PlaybackException.ERROR_CODE_DECODING_FAILED,
-                -> "Codec decoder error (${error.errorCodeName}). Try switching Decoder Mode to Software/FFmpeg in Settings."
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                -> "Playback failed after trying HW, HW+SW, and SW decoders (${error.errorCodeName})."
                 PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "File not found or permission expired. Re-import the media file."
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "Offline player: only local on-device media files are supported."
                 else -> error.localizedMessage ?: "Playback failed (${error.errorCodeName})."
@@ -232,9 +258,10 @@ class PlaybackController(
     }
 
     fun applySettings(settings: AppSettings) {
+        val decoderSettingChanged = settings.decoderMode != currentSettings.decoderMode
         val needsRebuild =
             settings.performanceMode != currentSettings.performanceMode ||
-                settings.decoderMode != currentSettings.decoderMode ||
+                decoderSettingChanged ||
                 settings.preferFfmpegAudio != currentSettings.preferFfmpegAudio ||
                 settings.decoderFallback != currentSettings.decoderFallback ||
                 settings.asyncCodecQueueing != currentSettings.asyncCodecQueueing ||
@@ -253,32 +280,109 @@ class PlaybackController(
         }
 
         if (needsRebuild && _state.value.currentItem != null) {
-            val savedItem = _state.value.currentItem
-            val savedQueue = _state.value.queue
-            val savedIndex = _state.value.queueIndex.coerceAtLeast(0)
-            val savedPos = player.currentPosition.coerceAtLeast(0L)
-            val wasPlaying = player.isPlaying
-            val audioMode = _state.value.isAudioMode
-
-            player.removeListener(playerListener)
-            player.removeAnalyticsListener(analyticsListener)
-            player.release()
-            audioFx.release()
-
-            player = PlayerFactory.buildExoPlayer(context, settings, syncOffsets)
-            attachListeners(player)
-
-            if (savedQueue.isNotEmpty()) {
-                val items = savedQueue.map { buildMediaItem(it) }
-                player.setMediaItems(items, savedIndex, savedPos)
-                player.prepare()
-                player.playWhenReady = wasPlaying
-            } else if (savedItem != null) {
-                player.setMediaItem(buildMediaItem(savedItem), savedPos)
-                player.prepare()
-                player.playWhenReady = wasPlaying
+            val targetMode = if (decoderSettingChanged) {
+                attemptedDecoderModes.clear()
+                attemptedDecoderModes.add(settings.decoderMode)
+                settings.decoderMode
+            } else {
+                activeDecoderMode
             }
-            _state.update { it.copy(isAudioMode = audioMode) }
+            rebuildPlayerWithMode(targetMode, notice = null)
+        }
+    }
+
+    private fun tryNextDecoderFallback(reason: String): Boolean {
+        val prev = activeDecoderMode
+        val next = DecoderFallbackChain.nextFallback(prev) ?: return false
+        if (next in attemptedDecoderModes) return false
+        attemptedDecoderModes.add(next)
+        rebuildPlayerWithMode(
+            targetMode = next,
+            notice = "${prev.shortLabel} unavailable ($reason) → ${next.shortLabel}",
+        )
+        return true
+    }
+
+    private fun checkUnsupportedTracksAndFallback() {
+        val groups = player.currentTracks.groups
+        if (groups.isEmpty()) return
+        val audioMode = _state.value.isAudioMode
+
+        val videoGroups = groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+        val audioGroups = groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        val videoUnsupported = !audioMode && videoGroups.isNotEmpty() && videoGroups.none { it.isSupported }
+        val audioUnsupported = audioGroups.isNotEmpty() && audioGroups.none { it.isSupported }
+
+        if (videoUnsupported) {
+            tryNextDecoderFallback("unsupported video")
+        } else if (audioUnsupported) {
+            tryNextDecoderFallback("unsupported audio")
+        }
+    }
+
+    private fun rebuildPlayerWithMode(targetMode: DecoderMode, notice: String?) {
+        val savedItem = _state.value.currentItem
+        val savedQueue = _state.value.queue
+        val savedIndex = _state.value.queueIndex.coerceAtLeast(0)
+        val savedPos = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.playWhenReady || player.isPlaying
+        val audioMode = _state.value.isAudioMode
+        val speed = _state.value.speed
+        val pitch = _state.value.pitch
+        val repeatMode = player.repeatMode
+        val shuffleEnabled = player.shuffleModeEnabled
+
+        activeDecoderMode = targetMode
+        lastVideoDecoderName = "—"
+        lastVideoDecoderHw = null
+        lastAudioDecoderName = "—"
+
+        player.removeListener(playerListener)
+        player.removeAnalyticsListener(analyticsListener)
+        player.release()
+        audioFx.release()
+
+        player = PlayerFactory.buildExoPlayer(
+            context = context,
+            settings = currentSettings,
+            syncOffsets = syncOffsets,
+            modeOverride = targetMode,
+        )
+        attachListeners(player)
+        onPlayerSwapped?.invoke(player)
+        player.repeatMode = repeatMode
+        player.shuffleModeEnabled = shuffleEnabled
+        player.setPlaybackParameters(PlaybackParameters(speed, pitch))
+
+        if (savedQueue.isNotEmpty()) {
+            val items = savedQueue.map { buildMediaItem(it) }
+            player.setMediaItems(items, savedIndex, savedPos)
+            player.prepare()
+            player.playWhenReady = wasPlaying
+        } else if (savedItem != null) {
+            player.setMediaItem(buildMediaItem(savedItem), savedPos)
+            player.prepare()
+            player.playWhenReady = wasPlaying
+        }
+
+        _state.update {
+            it.copy(
+                isAudioMode = audioMode,
+                errorMessage = null,
+                activeDecoderMode = targetMode,
+                decoderFallbackNotice = notice ?: it.decoderFallbackNotice,
+            )
+        }
+        if (notice != null) {
+            scheduleClearFallbackNotice()
+        }
+    }
+
+    private fun scheduleClearFallbackNotice() {
+        fallbackNoticeJob?.cancel()
+        fallbackNoticeJob = scope.launch {
+            delay(3_500L)
+            _state.update { it.copy(decoderFallbackNotice = null) }
         }
     }
 
@@ -301,6 +405,26 @@ class PlaybackController(
         lastVideoDecoderName = "—"
         lastVideoDecoderHw = null
         lastAudioDecoderName = "—"
+
+        // Always start every playback with HW decoder first -> auto-fallback HW+SW -> SW
+        val initialMode = DecoderFallbackChain.initialMode()
+        attemptedDecoderModes.clear()
+        attemptedDecoderModes.add(initialMode)
+        if (activeDecoderMode != initialMode) {
+            activeDecoderMode = initialMode
+            player.removeListener(playerListener)
+            player.removeAnalyticsListener(analyticsListener)
+            player.release()
+            audioFx.release()
+            player = PlayerFactory.buildExoPlayer(
+                context = context,
+                settings = currentSettings,
+                syncOffsets = syncOffsets,
+                modeOverride = initialMode,
+            )
+            attachListeners(player)
+            onPlayerSwapped?.invoke(player)
+        }
 
         val mediaItems = effectiveQueue.map { buildMediaItem(it) }
         player.setMediaItems(mediaItems, index, startPos)
@@ -326,6 +450,8 @@ class PlaybackController(
                 errorMessage = null,
                 abLoopAMs = null,
                 abLoopBMs = null,
+                activeDecoderMode = initialMode,
+                decoderFallbackNotice = null,
             )
         }
         startProgressLoop()
@@ -423,21 +549,33 @@ class PlaybackController(
 
     fun setSleepTimerMinutes(minutes: Int?) {
         sleepTimerJob?.cancel()
+        if (!_state.value.isMuted) {
+            player.volume = lastNonZeroVolume.coerceIn(0.1f, 1f)
+        }
         if (minutes == null || minutes <= 0) {
             _state.update { it.copy(sleepTimerRemainingMs = null, sleepTimerEndOfTrack = false) }
             return
         }
         val endMs = minutes * 60_000L
+        val baseVolume = if (_state.value.isMuted) 0f else lastNonZeroVolume.coerceIn(0.1f, 1f)
         _state.update { it.copy(sleepTimerRemainingMs = endMs, sleepTimerEndOfTrack = false) }
         sleepTimerJob = scope.launch {
             var remaining = endMs
+            val fadeWindowMs = 10_000L
             while (remaining > 0L && isActive) {
-                delay(1000L)
-                remaining -= 1000L
+                delay(500L)
+                remaining -= 500L
+                if (remaining in 1..fadeWindowMs && !_state.value.isMuted) {
+                    val factor = remaining.toFloat() / fadeWindowMs.toFloat()
+                    player.volume = (baseVolume * factor).coerceIn(0.02f, 1f)
+                }
                 _state.update { it.copy(sleepTimerRemainingMs = remaining.coerceAtLeast(0L)) }
             }
             if (isActive) {
                 player.pause()
+                if (!_state.value.isMuted) {
+                    player.volume = baseVolume
+                }
                 _state.update { it.copy(sleepTimerRemainingMs = null) }
             }
         }
@@ -730,12 +868,21 @@ class PlaybackController(
 
     private fun buildMediaItem(item: MediaItemEntity): MediaItem {
         val uri = Uri.parse(item.uriString)
-        val metadata = MediaMetadata.Builder()
-            .setTitle(item.title)
-            .setArtist(item.artist.ifBlank { item.folderName })
-            .setAlbumTitle(item.album.ifBlank { "VortexPlay" })
-            .setArtworkUri(item.thumbnailPath?.let { Uri.parse("file://$it") })
-            .build()
+        val metadata = if (item.isPrivateVault) {
+            // Protect Private Space filenames and thumbnails from appearing on lock-screen notifications
+            MediaMetadata.Builder()
+                .setTitle("Private Media")
+                .setArtist("VortexPlay Vault")
+                .setAlbumTitle("")
+                .build()
+        } else {
+            MediaMetadata.Builder()
+                .setTitle(item.title)
+                .setArtist(item.artist.ifBlank { item.folderName })
+                .setAlbumTitle(item.album.ifBlank { "VortexPlay" })
+                .setArtworkUri(item.thumbnailPath?.let { Uri.parse("file://$it") })
+                .build()
+        }
 
         val builder = MediaItem.Builder()
             .setMediaId(item.id)
@@ -768,13 +915,24 @@ class PlaybackController(
     }
 
     private fun ensureMediaServiceStarted() {
+        MediaNotificationHelper.ensureChannel(context)
+        if (mediaControllerFuture != null) return
         runCatching {
-            val intent = Intent(context, VortexMediaService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ContextCompat.startForegroundService(context, intent)
-            } else {
-                context.startService(intent)
-            }
+            val token = SessionToken(context, ComponentName(context, VortexMediaService::class.java))
+            val future = MediaController.Builder(context, token).buildAsync()
+            mediaControllerFuture = future
+            future.addListener(
+                {
+                    if (future.isCancelled) return@addListener
+                    val connected = runCatching { future.get() }.isSuccess
+                    if (!connected) {
+                        mediaControllerFuture = null
+                    }
+                },
+                ContextCompat.getMainExecutor(context),
+            )
+        }.onFailure {
+            mediaControllerFuture = null
         }
     }
 
@@ -782,6 +940,9 @@ class PlaybackController(
         saveCurrentPositionNow()
         progressJob?.cancel()
         sleepTimerJob?.cancel()
+        mediaControllerFuture?.let { MediaController.releaseFuture(it) }
+        mediaControllerFuture = null
+        onPlayerSwapped = null
         player.release()
         audioFx.release()
     }

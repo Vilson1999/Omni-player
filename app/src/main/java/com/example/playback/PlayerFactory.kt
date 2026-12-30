@@ -50,9 +50,8 @@ object PlayerFactory {
         return when (mode) {
             DecoderMode.HW -> MediaCodecSelector { mimeType, requiresSecure, requiresTunneling ->
                 val all = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecure, requiresTunneling)
-                val hwOnly = all.filter { isHardwareDecoder(it) }
-                // Strict HW mode returns hardware decoders for video; keeps audio safe if no HW audio decoder exists
-                if (hwOnly.isNotEmpty() || mimeType.startsWith("video/")) hwOnly else all
+                // Strict HW stage: only hardware decoders so unsupported video/audio triggers auto-cascade to HW+SW
+                all.filter { isHardwareDecoder(it) }
             }
 
             DecoderMode.SW -> MediaCodecSelector { mimeType, requiresSecure, requiresTunneling ->
@@ -73,53 +72,23 @@ object PlayerFactory {
         context: Context,
         settings: AppSettings,
         syncOffsets: PlaybackSyncOffsets = PlaybackSyncOffsets(),
+        modeOverride: DecoderMode = DecoderFallbackChain.initialMode(),
     ): ExoPlayer {
         val isLite = settings.isLiteMode
-        val mode = settings.decoderMode
+        val mode = modeOverride
 
         val extensionMode = when (mode) {
             DecoderMode.HW -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+            DecoderMode.HW_SW -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
             DecoderMode.SW -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-            DecoderMode.HW_SW -> if (settings.preferFfmpegAudio) {
-                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-            } else {
-                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
-            }
         }
 
         val allowFallback = when (mode) {
             DecoderMode.HW -> false
-            DecoderMode.SW, DecoderMode.HW_SW -> settings.decoderFallback || mode == DecoderMode.HW_SW
+            DecoderMode.HW_SW, DecoderMode.SW -> true
         }
 
-        val renderersFactory = object : DefaultRenderersFactory(context) {
-            override fun createRenderers(
-                eventHandler: Handler,
-                videoRendererEventListener: VideoRendererEventListener,
-                audioRendererEventListener: AudioRendererEventListener,
-                textRendererOutput: TextOutput,
-                metadataRendererOutput: MetadataOutput,
-            ): Array<Renderer> {
-                val base = super.createRenderers(
-                    eventHandler,
-                    videoRendererEventListener,
-                    audioRendererEventListener,
-                    textRendererOutput,
-                    metadataRendererOutput,
-                )
-                return base.map { renderer ->
-                    when (renderer.trackType) {
-                        C.TRACK_TYPE_VIDEO -> SyncOffsetRenderer(renderer) {
-                            syncOffsets.audioDelayMs * 1_000L
-                        }
-                        C.TRACK_TYPE_TEXT -> SyncOffsetRenderer(renderer) {
-                            -syncOffsets.subtitleDelayMs * 1_000L
-                        }
-                        else -> renderer
-                    }
-                }.toTypedArray()
-            }
-        }.apply {
+        val renderersFactory = CodecEngineAdapter.buildRenderersFactory(context, syncOffsets).apply {
             setExtensionRendererMode(extensionMode)
             setEnableDecoderFallback(allowFallback)
             setMediaCodecSelector(buildCodecSelector(mode))

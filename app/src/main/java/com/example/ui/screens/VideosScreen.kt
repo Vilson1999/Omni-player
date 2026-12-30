@@ -48,9 +48,12 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -103,6 +106,8 @@ import java.util.Locale
 
 private enum class VideoFilter(val label: String) {
     ALL("All"),
+    RECENT("Recent"),
+    HISTORY("History"),
     FAVORITES("Favorites"),
     HIGH_RES("4K / HD"),
     SUBTITLED("Subtitled"),
@@ -122,6 +127,7 @@ fun VideosScreen(
     onLinkFolder: (android.net.Uri) -> Unit,
     onRescanFolders: () -> Unit,
     onRemoveFolder: (String) -> Unit,
+    onCleanupMissing: () -> Unit,
     onOpenVideo: (MediaItemEntity, List<MediaItemEntity>) -> Unit,
     onPlayAsAudio: (MediaItemEntity) -> Unit,
     onToggleFavorite: (MediaItemEntity) -> Unit,
@@ -130,6 +136,7 @@ fun VideosScreen(
     onDelete: (MediaItemEntity) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onTogglePerformanceMode: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenCodecSettings: () -> Unit,
     sortMedia: (List<MediaItemEntity>, SortOrder) -> List<MediaItemEntity>,
     modifier: Modifier = Modifier,
@@ -137,6 +144,7 @@ fun VideosScreen(
     var activeFilter by remember { mutableStateOf(VideoFilter.ALL) }
     var searchOpen by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
+    var overflowExpanded by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<MediaItemEntity?>(null) }
     var infoTarget by remember { mutableStateOf<MediaItemEntity?>(null) }
 
@@ -161,6 +169,8 @@ fun VideosScreen(
             val matchesSearch = q.isEmpty() || item.title.contains(q, true) || item.folderName.contains(q, true) || item.containerExt.contains(q, true)
             val matchesFilter = when (activeFilter) {
                 VideoFilter.ALL -> true
+                VideoFilter.RECENT -> true
+                VideoFilter.HISTORY -> item.lastPlayedAt > 0L
                 VideoFilter.FAVORITES -> item.isFavorite
                 VideoFilter.HIGH_RES -> item.height >= 720 || item.width >= 1280
                 VideoFilter.SUBTITLED -> !item.subtitleUriString.isNullOrBlank()
@@ -168,7 +178,11 @@ fun VideosScreen(
             }
             matchesSearch && matchesFilter
         }
-        sortMedia(base, settings.lastSortOrder)
+        when (activeFilter) {
+            VideoFilter.RECENT -> base.sortedByDescending { it.addedAt }
+            VideoFilter.HISTORY -> base.sortedByDescending { it.lastPlayedAt }
+            else -> sortMedia(base, settings.lastSortOrder)
+        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -191,39 +205,24 @@ fun VideosScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            PerformanceModePill(
-                isLite = settings.isLiteMode,
-                onToggle = onTogglePerformanceMode,
-                modifier = Modifier.padding(end = 6.dp),
-            )
-            CodecEnginePill(
-                decoderMode = settings.decoderMode,
-                preferFfmpeg = settings.preferFfmpegAudio,
-                onClick = onOpenCodecSettings,
-            )
-            IconButton(
-                onClick = {
-                    searchOpen = !searchOpen
-                    if (!searchOpen) onSearchChange("")
-                },
-                modifier = Modifier.testTag("videos_search_button"),
-            ) {
-                Icon(
-                    imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                    contentDescription = "Search videos",
-                )
-            }
+            // 1. Sort + Filter
             Box {
                 IconButton(
                     onClick = { sortMenuExpanded = true },
                     modifier = Modifier.testTag("videos_sort_button"),
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort videos")
+                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort and filter videos")
                 }
                 DropdownMenu(
                     expanded = sortMenuExpanded,
                     onDismissRequest = { sortMenuExpanded = false },
                 ) {
+                    Text(
+                        text = "Sort by",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
                     SortOrder.entries.forEach { order ->
                         DropdownMenuItem(
                             text = {
@@ -239,16 +238,104 @@ fun VideosScreen(
                             },
                         )
                     }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text(
+                        text = "Filter",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                    VideoFilter.entries.forEach { filter ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    filter.label,
+                                    fontWeight = if (filter == activeFilter) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (filter == activeFilter) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
+                                )
+                            },
+                            onClick = {
+                                activeFilter = filter
+                                sortMenuExpanded = false
+                            },
+                        )
+                    }
                 }
             }
+            // 2. Search
             IconButton(
-                onClick = { onUpdateSettings { it.copy(gridView = !it.gridView) } },
-                modifier = Modifier.testTag("videos_view_toggle"),
+                onClick = {
+                    searchOpen = !searchOpen
+                    if (!searchOpen) onSearchChange("")
+                },
+                modifier = Modifier.testTag("videos_search_button"),
             ) {
                 Icon(
-                    imageVector = if (settings.gridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
-                    contentDescription = "Switch view mode",
+                    imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                    contentDescription = "Search videos",
                 )
+            }
+            // 3. 3-Dot Overflow Menu (Settings + View Mode + Performance + Decoder + Cleanup)
+            Box {
+                IconButton(
+                    onClick = { overflowExpanded = true },
+                    modifier = Modifier.testTag("home_overflow_menu_button"),
+                ) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
+                }
+                DropdownMenu(
+                    expanded = overflowExpanded,
+                    onDismissRequest = { overflowExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        text = { Text("Settings", fontWeight = FontWeight.SemiBold) },
+                        onClick = {
+                            overflowExpanded = false
+                            onOpenSettings()
+                        },
+                        modifier = Modifier.testTag("home_menu_settings"),
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                if (settings.gridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                                contentDescription = null,
+                            )
+                        },
+                        text = { Text(if (settings.gridView) "List View" else "Grid View") },
+                        onClick = {
+                            overflowExpanded = false
+                            onUpdateSettings { it.copy(gridView = !it.gridView) }
+                        },
+                        modifier = Modifier.testTag("videos_view_toggle"),
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                        text = { Text("Performance: ${if (settings.isLiteMode) "Lite" else "Normal"}") },
+                        onClick = {
+                            overflowExpanded = false
+                            onTogglePerformanceMode()
+                        },
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
+                        text = { Text("Decoder & Codec Settings") },
+                        onClick = {
+                            overflowExpanded = false
+                            onOpenCodecSettings()
+                        },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
+                        text = { Text("Remove Missing Files", color = MaterialTheme.colorScheme.secondary) },
+                        onClick = {
+                            overflowExpanded = false
+                            onCleanupMissing()
+                        },
+                    )
+                }
             }
         }
 
@@ -907,9 +994,12 @@ private fun VideosEmptyHero(
                     .clip(RoundedCornerShape(24.dp))
                     .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f), RoundedCornerShape(24.dp)),
             ) {
+                val heroContext = androidx.compose.ui.platform.LocalContext.current
+                val heroImageLoader = remember(heroContext) { com.example.VortexApp.getImageLoader(heroContext) }
                 AsyncImage(
                     model = R.drawable.img_cinema_hero,
                     contentDescription = "VortexPlay Cinema Banner",
+                    imageLoader = heroImageLoader,
                     placeholder = previewPainter,
                     error = previewPainter,
                     contentScale = ContentScale.Crop,

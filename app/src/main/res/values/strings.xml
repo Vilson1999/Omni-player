@@ -1,3 +1,10 @@
 <resources>
     <string name="app_name">VortexPlay</string>
+    <string name="media_notification_channel_name">Media Playback</string>
+    <string name="media_notification_channel_description">Shows play, pause, skip, seekbar, and lock-screen controls while media plays.</string>
+    <string name="notif_permission_dialog_title">Allow Media Notifications</string>
+    <string name="notif_permission_dialog_body">Let VortexPlay display playback controls, track info, and lock-screen buttons in your notification shade while playing video or audio. No network or broad storage access is ever requested.</string>
+    <string name="notif_permission_allow">Allow</string>
+    <string name="notif_permission_not_now">Not Now</string>
+    <string name="notif_permission_open_settings">Open Settings</string>
 </resources>

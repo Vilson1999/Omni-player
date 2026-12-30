@@ -8,18 +8,51 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val hasExplicitCodecEngine = providers.gradleProperty("codecEngine").isPresent
+val codecEngine = (providers.gradleProperty("codecEngine").orNull ?: "nextlib").lowercase()
+require(codecEngine == "nextlib" || codecEngine == "jellyfin") {
+  "Unsupported codecEngine='$codecEngine'. Expected 'nextlib' or 'jellyfin'."
+}
+val isNextLib = codecEngine == "nextlib"
+val media3Version = if (isNextLib) libs.versions.media3.get() else libs.versions.media3Jellyfin.get()
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.vortexplay.mrxvkp"
+    applicationId = when {
+      !hasExplicitCodecEngine -> "com.aistudio.vortexplay.mrxvkp"
+      isNextLib -> "com.aistudio.vortexplay.mrxvkp.nextlib"
+      else -> "com.aistudio.vortexplay.mrxvkp.jellyfin"
+    }
+    manifestPlaceholders["appLabel"] = when {
+      !hasExplicitCodecEngine -> "@string/app_name"
+      isNextLib -> "VortexPlay NextLib"
+      else -> "VortexPlay Jellyfin"
+    }
     minSdk = 28
     targetSdk = 37
     versionCode = 1
     versionName = "1.0"
 
+    buildConfigField("String", "CODEC_ENGINE", "\"$codecEngine\"")
+    buildConfigField(
+      "String",
+      "CODEC_ENGINE_LABEL",
+      "\"${if (isNextLib) "NextLib (Video + Audio)" else "Jellyfin FFmpeg (Audio)"}\"",
+    )
+    buildConfigField("String", "MEDIA3_VERSION", "\"$media3Version\"")
+    buildConfigField("boolean", "HAS_SW_VIDEO_DECODER", isNextLib.toString())
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  }
+
+  sourceSets {
+    getByName("main") {
+      val engineSrcDir = if (isNextLib) "src/nextlib/java" else "src/jellyfin/java"
+      kotlin.directories.add(engineSrcDir)
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -42,15 +75,29 @@ android {
 
   buildTypes {
     release {
+      // Compressed production / GitHub release category
       isCrunchPngs = false
       isMinifyEnabled = true
       isShrinkResources = true
+      buildConfigField("String", "BUILD_CATEGORY", "\"release\"")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      // Fast coding & iteration category (skips R8, resource shrinking, PNG crunching)
+      isCrunchPngs = false
+      isMinifyEnabled = false
+      isShrinkResources = false
+      buildConfigField("String", "BUILD_CATEGORY", "\"debug\"")
+      val fastDebugAbi = providers.gradleProperty("fastDebugAbi").orNull?.trim().orEmpty()
+      if (fastDebugAbi.isNotEmpty()) {
+        ndk {
+          abiFilters.clear()
+          abiFilters.add(fastDebugAbi)
+        }
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -116,21 +163,26 @@ dependencies {
   implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
-  implementation(libs.coil.compose)
-  // Media3 (ExoPlayer) + FFmpeg native audio decoder extension (offline local playback only)
-  implementation(libs.androidx.media3.exoplayer)
-  // implementation(libs.androidx.media3.exoplayer.hls)
-  // implementation(libs.androidx.media3.exoplayer.dash)
-  // implementation(libs.androidx.media3.exoplayer.rtsp)
-  implementation(libs.androidx.media3.ui)
-  implementation(libs.androidx.media3.session)
-  implementation(libs.androidx.media3.common)
-  implementation(libs.androidx.media3.common.ktx)
-  implementation(libs.androidx.media3.container)
-  implementation(libs.androidx.media3.datasource)
-  implementation(libs.androidx.media3.extractor)
-  implementation(libs.androidx.media3.decoder)
-  implementation(libs.jellyfin.media3.ffmpeg.decoder)
+  implementation(libs.coil.compose.base)
+  implementation(libs.androidx.biometric)
+  // Media3 (ExoPlayer) pinned to exact extension version (1.11.1 for NextLib, 1.9.0 for Jellyfin)
+  implementation("androidx.media3:media3-exoplayer:$media3Version")
+  // implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+  // implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
+  // implementation("androidx.media3:media3-exoplayer-rtsp:$media3Version")
+  implementation("androidx.media3:media3-ui:$media3Version")
+  implementation("androidx.media3:media3-session:$media3Version")
+  implementation("androidx.media3:media3-common:$media3Version")
+  implementation("androidx.media3:media3-common-ktx:$media3Version")
+  implementation("androidx.media3:media3-container:$media3Version")
+  implementation("androidx.media3:media3-datasource:$media3Version")
+  implementation("androidx.media3:media3-extractor:$media3Version")
+  implementation("androidx.media3:media3-decoder:$media3Version")
+  if (isNextLib) {
+    implementation(libs.nextlib.media3ext)
+  } else {
+    implementation(libs.jellyfin.media3.ffmpeg.decoder)
+  }
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // implementation(libs.firebase.appcheck.recaptcha)

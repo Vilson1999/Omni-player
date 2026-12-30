@@ -264,6 +264,19 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun cleanupMissingFiles() {
+        viewModelScope.launch {
+            _isImporting.value = true
+            val removed = repository.cleanupMissingFiles()
+            _isImporting.value = false
+            refreshStorageInfo()
+            _toast.emit(
+                if (removed == 0) "All library files are intact"
+                else "Removed $removed missing file${if (removed == 1) "" else "s"}"
+            )
+        }
+    }
+
     fun removeLinkedFolder(treeUri: String) {
         viewModelScope.launch {
             repository.removeLinkedFolder(treeUri)
@@ -388,6 +401,10 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
             if (ok) _vaultUnlocked.value = true
             onResult(ok)
         }
+    }
+
+    fun unlockVaultBiometric() {
+        _vaultUnlocked.value = true
     }
 
     fun lockVault() {

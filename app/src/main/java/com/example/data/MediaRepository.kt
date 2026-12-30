@@ -113,6 +113,27 @@ class MediaRepository(
 
     suspend fun removeLinkedFolder(treeUri: String) = dao.deleteLinkedFolder(treeUri)
 
+    suspend fun cleanupMissingFiles(): Int = withContext(Dispatchers.IO) {
+        val items = dao.getAllPublicMedia()
+        var removed = 0
+        items.forEach { item ->
+            val exists = runCatching {
+                val uri = Uri.parse(item.uriString)
+                when (uri.scheme?.lowercase(Locale.US)) {
+                    "file" -> uri.path?.let { File(it).exists() } ?: false
+                    "content" -> context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+                    else -> false
+                }
+            }.getOrDefault(false)
+            if (!exists) {
+                item.thumbnailPath?.let { runCatching { File(it).delete() } }
+                dao.deleteMediaById(item.id)
+                removed++
+            }
+        }
+        removed
+    }
+
     private fun scanDocumentTree(
         treeUri: Uri,
         parentDocId: String,
@@ -128,6 +149,8 @@ class MediaRepository(
             DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE,
         )
+        val mediaRows = mutableListOf<Triple<String, String, Pair<String, Long>>>()
+        val subtitleByBase = mutableMapOf<String, String>()
         runCatching {
             context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
                 while (cursor.moveToNext()) {
@@ -139,30 +162,45 @@ class MediaRepository(
                         scanDocumentTree(treeUri, childId, name, out, depth + 1)
                     } else {
                         val ext = extractExtension(name, "", mime)
-                        if (mime.startsWith("video/") || mime.startsWith("audio/") ||
+                        if (ext in SUBTITLE_EXTENSIONS) {
+                            val base = name.substringBeforeLast('.').lowercase(Locale.US)
+                            val subUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                            subtitleByBase.putIfAbsent(base, subUri.toString())
+                        } else if (mime.startsWith("video/") || mime.startsWith("audio/") ||
                             ext in VIDEO_EXTENSIONS || ext in AUDIO_EXTENSIONS
                         ) {
-                            val itemUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
-                            val kind = inferKind(mime, ext)
-                            val id = "saf_" + itemUri.toString().hashCode().toUInt().toString(16)
-                            val thumb = extractQuickThumbnail(itemUri, kind, id)
-                            out.add(
-                                MediaItemEntity(
-                                    id = id,
-                                    title = cleanTitle(name),
-                                    uriString = itemUri.toString(),
-                                    kind = kind.name,
-                                    folderName = folderName,
-                                    mimeType = mime,
-                                    containerExt = ext,
-                                    sizeBytes = size,
-                                    thumbnailPath = thumb,
-                                )
-                            )
+                            mediaRows.add(Triple(childId, name, mime to size))
                         }
                     }
                 }
             }
+        }
+        mediaRows.forEach { (childId, name, metaPair) ->
+            if (out.size >= 400) return
+            val (mime, size) = metaPair
+            val ext = extractExtension(name, "", mime)
+            val itemUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+            val kind = inferKind(mime, ext)
+            val id = "saf_" + itemUri.toString().hashCode().toUInt().toString(16)
+            val thumb = extractQuickThumbnail(itemUri, kind, id)
+            val base = name.substringBeforeLast('.').lowercase(Locale.US)
+            val matchedSub = if (kind == MediaKind.VIDEO) {
+                subtitleByBase[base] ?: subtitleByBase.entries.firstOrNull { it.key.startsWith("$base.") }?.value
+            } else null
+            out.add(
+                MediaItemEntity(
+                    id = id,
+                    title = cleanTitle(name),
+                    uriString = itemUri.toString(),
+                    kind = kind.name,
+                    folderName = folderName,
+                    mimeType = mime,
+                    containerExt = ext,
+                    sizeBytes = size,
+                    thumbnailPath = thumb,
+                    subtitleUriString = matchedSub,
+                )
+            )
         }
     }
 
@@ -374,7 +412,7 @@ class MediaRepository(
             val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty()
 
             val thumbFile = File(thumbsDir, "$id.jpg")
-            val savedThumb = if (kind == MediaKind.VIDEO || kind == MediaKind.STREAM) {
+            val savedThumb = if (kind == MediaKind.VIDEO) {
                 val frame = retriever.getFrameAtTime(duration.coerceAtMost(5_000L) * 500L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 if (frame != null) {
                     saveScaledBitmap(
@@ -496,5 +534,6 @@ class MediaRepository(
             "dts", "dtshd", "truehd", "thd", "mlp", "iamf", "mha1", "mhm1",
             "ape", "wv", "tta", "tak", "mpc", "dsf", "dff", "ra", "rm", "mid", "midi"
         )
+        val SUBTITLE_EXTENSIONS = setOf("srt", "ass", "ssa", "vtt", "ttml", "lrc")
     }
 }
