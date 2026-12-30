@@ -141,7 +141,10 @@ object PlayerFactory {
             setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
         }
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(context, extractorsFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(
+            LocalOnlyDataSource.Factory(context),
+            extractorsFactory,
+        )
 
         val trackSelector = DefaultTrackSelector(context).apply {
             val offloadMode = if ((settings.audioOffload || isLite) && mode != DecoderMode.SW) {

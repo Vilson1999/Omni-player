@@ -79,28 +79,6 @@ class MediaRepository(
         entity
     }
 
-    suspend fun importStreamUrl(url: String, customTitle: String): MediaItemEntity = withContext(Dispatchers.IO) {
-        val trimmed = url.trim()
-        val existing = dao.getMediaByUri(trimmed)
-        if (existing != null) return@withContext existing
-
-        val ext = extractExtension(trimmed, trimmed, "")
-        val isAudio = ext in AUDIO_EXTENSIONS
-        val title = customTitle.trim().ifBlank {
-            trimmed.substringAfterLast('/').substringBefore('?').ifBlank { "Network Stream" }
-        }
-        val entity = MediaItemEntity(
-            id = UUID.randomUUID().toString(),
-            title = title,
-            uriString = trimmed,
-            kind = if (isAudio) MediaKind.AUDIO.name else MediaKind.STREAM.name,
-            folderName = "Network Streams",
-            containerExt = ext.ifBlank { if (trimmed.contains(".m3u8")) "HLS" else if (trimmed.contains(".mpd")) "DASH" else "NET" },
-        )
-        dao.upsertMedia(entity)
-        entity
-    }
-
     suspend fun linkAndScanFolder(treeUri: Uri): Int = withContext(Dispatchers.IO) {
         try {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION

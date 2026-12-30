@@ -30,7 +30,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -572,63 +571,6 @@ fun EqualizerBottomSheet(
             }
         }
     }
-}
-
-@Composable
-fun NetworkStreamDialog(
-    onPlayStream: (url: String, title: String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var url by remember { mutableStateOf("") }
-    var title by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Rounded.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("Open Network Stream") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    "Supports HLS (.m3u8), DASH (.mpd), RTSP, MP4, MKV, WebM, FLAC & Opus URLs.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("Stream URL") },
-                    placeholder = { Text("https://example.com/video.m3u8") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("stream_url_input"),
-                )
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Title (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("stream_title_input"),
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val trimmed = url.trim()
-                    if (trimmed.isNotBlank()) {
-                        onPlayStream(trimmed, title)
-                        onDismiss()
-                    }
-                },
-                enabled = url.trim().startsWith("http") || url.trim().startsWith("rtsp"),
-                modifier = Modifier.testTag("stream_play_confirm"),
-            ) {
-                Text("Play Stream")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
 }
 
 @Composable

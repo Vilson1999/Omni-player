@@ -229,7 +229,7 @@ private fun VortexPlayRoot(
                 if (!isVideoOpen && !isAudioOpen) {
                     Column {
                         AnimatedVisibility(
-                            visible = playbackState.currentItem != null && !playbackState.currentItem!!.isPrivateVault,
+                            visible = playbackState.currentItem?.isPrivateVault == false,
                             enter = slideInVertically { it } + fadeIn(),
                             exit = slideOutVertically { it } + fadeOut(),
                         ) {
@@ -315,7 +315,6 @@ private fun VortexPlayRoot(
                         onLinkFolder = viewModel::linkFolder,
                         onRescanFolders = viewModel::rescanFolders,
                         onRemoveFolder = viewModel::removeLinkedFolder,
-                        onPlayStream = viewModel::importStreamAndPlay,
                         onOpenVideo = { item, queue -> viewModel.openVideo(item, queue) },
                         onPlayAsAudio = { item -> viewModel.openAudio(item, videos) },
                         onToggleFavorite = viewModel::toggleFavorite,

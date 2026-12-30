@@ -809,7 +809,7 @@ fun SettingsScreen(
                                 InfoRow("App Name", "VortexPlay")
                                 InfoRow("Version", BuildConfig.VERSION_NAME)
                                 InfoRow("Performance Profile", "${settings.performanceMode.label} (${ramProfile.label})")
-                                InfoRow("Media3 Engine", "1.9.0")
+                                InfoRow("Media3 Engine", "1.11.2")
                                 InfoRow("FFmpeg Audio", if (CodecInspector.isFfmpegExtensionAvailable()) CodecInspector.getFfmpegVersion() else "Unavailable")
                                 InfoRow("Supported ABIs", Build.SUPPORTED_ABIS.joinToString(", "))
                                 InfoRow("Min / Target SDK", "API 28 / API 37")
@@ -819,7 +819,7 @@ fun SettingsScreen(
                         item {
                             SettingsSectionCard("Privacy & Play Protect") {
                                 Text(
-                                    "Zero broad storage permissions requested. Media is imported exclusively through Android's Photo Picker & Storage Access Framework. No ads, no tracking, no dynamic code loading.",
+                                    "100% offline with zero internet, data, or broad storage permissions. Media is imported exclusively through Android's Photo Picker & Storage Access Framework. No ads, no tracking, no cloud backups, and no dynamic code loading.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

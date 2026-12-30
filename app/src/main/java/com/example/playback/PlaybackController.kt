@@ -170,7 +170,7 @@ class PlaybackController(
                 PlaybackException.ERROR_CODE_DECODING_FAILED,
                 -> "Codec decoder error (${error.errorCodeName}). Try switching Decoder Mode to Software/FFmpeg in Settings."
                 PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "File not found or permission expired. Re-import the media file."
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "Unable to reach stream URL. Check your network connection."
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "Offline player: only local on-device media files are supported."
                 else -> error.localizedMessage ?: "Playback failed (${error.errorCodeName})."
             }
             _state.update { it.copy(errorMessage = msg, isPlaying = false, isBuffering = false) }

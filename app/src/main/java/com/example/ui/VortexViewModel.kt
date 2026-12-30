@@ -227,17 +227,12 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun importStreamAndPlay(url: String, title: String) {
-        if (url.isBlank()) return
-        viewModelScope.launch {
-            val item = repository.importStreamUrl(url, title)
-            _toast.emit("Stream added")
-            openVideo(item, listOf(item))
-        }
-    }
-
     fun handleExternalViewUri(uri: Uri, mimeType: String?) {
         viewModelScope.launch {
+            if (!com.example.playback.isLocalMediaUri(uri.toString())) {
+                _toast.emit("Offline mode: only local files are supported")
+                return@launch
+            }
             val forced = if (mimeType?.startsWith("audio/") == true) MediaKind.AUDIO else null
             val item = repository.importMediaUri(uri, forcedKind = forced, folderName = "External")
             if (item != null) {

@@ -42,6 +42,20 @@ class VortexApp : Application(), ImageLoaderFactory {
             .bitmapConfig(if (isLowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
             .crossfade(!isLowRam)
             .respectCacheHeaders(false)
+            .components {
+                add(coil.intercept.Interceptor { chain ->
+                    val data = chain.request.data
+                    val raw = when (data) {
+                        is String -> data
+                        is android.net.Uri -> data.toString()
+                        else -> null
+                    }
+                    if (raw != null && !com.example.playback.isLocalMediaUri(raw)) {
+                        throw java.io.IOException("Offline mode: remote images are disabled.")
+                    }
+                    chain.proceed(chain.request)
+                })
+            }
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(if (isLowRam) 0.10 else 0.18)

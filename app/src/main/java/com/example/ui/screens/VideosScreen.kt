@@ -43,7 +43,6 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -96,7 +95,6 @@ import com.example.ui.components.CodecBadge
 import com.example.ui.components.CodecEnginePill
 import com.example.ui.components.MediaInfoDialog
 import com.example.ui.components.MediaThumbnail
-import com.example.ui.components.NetworkStreamDialog
 import com.example.ui.components.PerformanceModePill
 import com.example.ui.components.RenameMediaDialog
 import com.example.ui.theme.TechMonoStyle
@@ -108,7 +106,6 @@ private enum class VideoFilter(val label: String) {
     FAVORITES("Favorites"),
     HIGH_RES("4K / HD"),
     SUBTITLED("Subtitled"),
-    STREAMS("Streams"),
     FOLDERS("Folders"),
 }
 
@@ -125,7 +122,6 @@ fun VideosScreen(
     onLinkFolder: (android.net.Uri) -> Unit,
     onRescanFolders: () -> Unit,
     onRemoveFolder: (String) -> Unit,
-    onPlayStream: (String, String) -> Unit,
     onOpenVideo: (MediaItemEntity, List<MediaItemEntity>) -> Unit,
     onPlayAsAudio: (MediaItemEntity) -> Unit,
     onToggleFavorite: (MediaItemEntity) -> Unit,
@@ -141,7 +137,6 @@ fun VideosScreen(
     var activeFilter by remember { mutableStateOf(VideoFilter.ALL) }
     var searchOpen by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
-    var showStreamDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<MediaItemEntity?>(null) }
     var infoTarget by remember { mutableStateOf<MediaItemEntity?>(null) }
 
@@ -169,7 +164,6 @@ fun VideosScreen(
                 VideoFilter.FAVORITES -> item.isFavorite
                 VideoFilter.HIGH_RES -> item.height >= 720 || item.width >= 1280
                 VideoFilter.SUBTITLED -> !item.subtitleUriString.isNullOrBlank()
-                VideoFilter.STREAMS -> item.folderName == "Network Streams"
                 VideoFilter.FOLDERS -> true
             }
             matchesSearch && matchesFilter
@@ -324,15 +318,6 @@ fun VideosScreen(
                     onClick = { folderPicker.launch(null) },
                 )
             }
-            item {
-                ImportActionChip(
-                    icon = Icons.Rounded.Link,
-                    label = "Network Stream",
-                    accent = MaterialTheme.colorScheme.primary,
-                    tag = "import_stream_url",
-                    onClick = { showStreamDialog = true },
-                )
-            }
         }
 
         // Filter Chips
@@ -370,7 +355,6 @@ fun VideosScreen(
                     photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                 },
                 onOpenFile = { safVideoPicker.launch(arrayOf("video/*", "application/octet-stream")) },
-                onOpenStream = { showStreamDialog = true },
             )
         } else if (settings.gridView) {
             LazyVerticalGrid(
@@ -433,12 +417,6 @@ fun VideosScreen(
         }
     }
 
-    if (showStreamDialog) {
-        NetworkStreamDialog(
-            onPlayStream = onPlayStream,
-            onDismiss = { showStreamDialog = false },
-        )
-    }
     renameTarget?.let { target ->
         RenameMediaDialog(
             currentTitle = target.title,
@@ -915,7 +893,6 @@ private fun VideosEmptyHero(
     isFilteredEmpty: Boolean,
     onPickVideo: () -> Unit,
     onOpenFile: () -> Unit,
-    onOpenStream: () -> Unit,
 ) {
     val previewPainter = if (LocalInspectionMode.current) painterResource(R.drawable.img_cinema_hero) else null
     LazyColumn(
@@ -968,7 +945,7 @@ private fun VideosEmptyHero(
                         text = if (isFilteredEmpty) {
                             "Try clearing your filter or search query."
                         } else {
-                            "Play MP4, MKV, AVI, WebM, IAMF, MPEG-H & streams with FFmpeg fallback and subtitles."
+                            "100% offline playback for MP4, MKV, AVI, WebM, IAMF & MPEG-H with FFmpeg fallback and subtitles."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.8f),
@@ -1000,18 +977,6 @@ private fun VideosEmptyHero(
                     Spacer(Modifier.width(6.dp))
                     Text("MKV / AVI")
                 }
-            }
-        }
-
-        item {
-            OutlinedButton(
-                onClick = onOpenStream,
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Icon(Icons.Rounded.Link, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Play Network Stream (HLS / DASH / MP4)")
             }
         }
 

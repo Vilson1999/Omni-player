@@ -17,6 +17,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -28,11 +29,43 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure preinstalled Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "${SDK_ROOT}/platform-tools" >> "$GITHUB_PATH"
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses || true
+          SDKMANAGER=$(find "${SDK_ROOT}/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            SDKMANAGER_DIR=$(dirname "$SDKMANAGER")
+            echo "$SDKMANAGER_DIR" >> "$GITHUB_PATH"
+            echo "Using sdkmanager: $SDKMANAGER"
+
+            # Accept SDK licenses safely (ignore SIGPIPE from yes)
+            { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+
+            # Install API 37 platform & build-tools if missing; AGP auto-downloads as fallback
+            if [ ! -d "${SDK_ROOT}/platforms/android-37" ] && [ ! -d "${SDK_ROOT}/platforms/android-37.0" ]; then
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37.0" \
+                || "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37" \
+                || echo "Warning: platform-37 preinstall skipped; Gradle/AGP will download it."
+            fi
+          else
+            echo "Warning: sdkmanager not found under ${SDK_ROOT}/cmdline-tools; relying on preinstalled SDK."
+          fi
+
+          # Ensure standard Android SDK license hashes exist as a fallback for AGP auto-download
+          mkdir -p "${SDK_ROOT}/licenses"
+          printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n' \
+            >> "${SDK_ROOT}/licenses/android-sdk-license"
+          printf '\n84831b9409646a918e30573bab4c9c91346d8abd\n' \
+            >> "${SDK_ROOT}/licenses/android-sdk-preview-license"
+
+          echo "Installed platforms:"
+          ls -1 "${SDK_ROOT}/platforms" 2>/dev/null || true
+          echo "Installed build-tools:"
+          ls -1 "${SDK_ROOT}/build-tools" 2>/dev/null || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -45,7 +78,7 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
-          APP_NAME=$(grep -oP 'rootProject\.name\s*=\s*"\K[^"]+' settings.gradle.kts | head -n1)
+          APP_NAME=$(grep -oP 'rootProject\.name\s*=\s*"\K[^"]+' settings.gradle.kts | head -n1 | tr ' ' '-')
           APP_NAME="${APP_NAME:-VortexPlay}"
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
           VERSION="${VERSION:-1.0}"
@@ -64,10 +97,10 @@ jobs:
       - name: Prepare debug keystore
         run: |
           KEYSTORE="${{ github.workspace }}/debug.keystore"
-          if [ -f "${{ github.workspace }}/debug.keystore.base64" ]; then
+          if [ -s "${{ github.workspace }}/debug.keystore.base64" ]; then
             echo "Decoding repository debug.keystore.base64..."
             tr -d '\r\n ' < "${{ github.workspace }}/debug.keystore.base64" | base64 -d > "$KEYSTORE"
-          elif [ ! -f "$KEYSTORE" ]; then
+          elif [ ! -s "$KEYSTORE" ]; then
             echo "Generating standard Android debug keystore..."
             keytool -genkeypair -v \
               -keystore "$KEYSTORE" \
@@ -89,6 +122,7 @@ jobs:
             -Pandroid.injected.signing.store.password=android \
             -Pandroid.injected.signing.key.alias=androiddebugkey \
             -Pandroid.injected.signing.key.password=android \
+            --no-daemon \
             --stacktrace
 
       - name: Rename APKs and verify debug signatures
@@ -100,25 +134,30 @@ jobs:
           rm -rf "$DIST_DIR"
           mkdir -p "$DIST_DIR"
 
-          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          APKSIGNER=$(find "$SDK_ROOT/build-tools" -name apksigner | sort -V | tail -n1)
-          ZIPALIGN=$(find "$SDK_ROOT/build-tools" -name zipalign | sort -V | tail -n1)
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(find "$SDK_ROOT/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -n1)
+          ZIPALIGN=$(find "$SDK_ROOT/build-tools" -type f -name zipalign 2>/dev/null | sort -V | tail -n1)
           KEYSTORE="${{ github.workspace }}/debug.keystore"
+
+          if [ -z "$APKSIGNER" ] || [ -z "$ZIPALIGN" ]; then
+            echo "::error::apksigner or zipalign not found under ${SDK_ROOT}/build-tools"
+            exit 1
+          fi
 
           process_apk() {
             local src="$1"
             local label="$2"
             local dst="${DIST_DIR}/${APP_NAME}-${VERSION}-${label}.apk"
 
-            if [ ! -f "$src" ]; then
-              echo "::error::Expected APK not found: $src"
+            if [ -z "$src" ] || [ ! -f "$src" ]; then
+              echo "::error::Expected APK not found for ${label}"
               ls -la "$OUT_DIR"
               exit 1
             fi
 
             cp "$src" "$dst"
 
-            if ! "$APKSIGNER" verify --print-certs "$dst" > /dev/null 2>&1; then
+            if ! "$APKSIGNER" verify --min-sdk-version 28 --print-certs "$dst" > /dev/null 2>&1; then
               echo "Re-aligning and signing ${dst} with debug.keystore..."
               local aligned="${dst}.aligned"
               "$ZIPALIGN" -f -p 4 "$dst" "$aligned"
@@ -135,7 +174,7 @@ jobs:
             fi
 
             echo "Verified: $dst"
-            "$APKSIGNER" verify --print-certs "$dst" | grep -E "DN:|SHA-256"
+            "$APKSIGNER" verify --min-sdk-version 28 --print-certs "$dst" | grep -E "DN:|SHA-256"
           }
 
           find_apk() {
@@ -164,7 +203,7 @@ jobs:
           make_latest: 'true'
           generate_release_notes: true
           body: |
-            R8-compressed release APKs signed with the Android debug key (`androiddebugkey`).
+            100% offline, R8-compressed release APKs signed with the Android debug key (`androiddebugkey`).
 
             - **Arm64 (`arm64-v8a`)**: `${{ steps.meta.outputs.app_name }}-${{ steps.meta.outputs.version }}-Arm64.apk` (recommended for modern 64-bit devices)
             - **Arm (`armeabi-v7a`)**: `${{ steps.meta.outputs.app_name }}-${{ steps.meta.outputs.version }}-Arm.apk` (older 32-bit devices)

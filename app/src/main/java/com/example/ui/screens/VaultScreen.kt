@@ -245,9 +245,9 @@ private fun VaultPinSetupScreen(
                 isError = errorMsg != null,
                 modifier = Modifier.offset { IntOffset(shake.value.roundToInt(), 0) },
             )
-            if (errorMsg != null) {
+            errorMsg?.let { message ->
                 Spacer(Modifier.height(8.dp))
-                Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             if (step == 0) {
                 Spacer(Modifier.height(14.dp))
