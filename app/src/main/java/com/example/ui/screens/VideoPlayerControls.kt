@@ -77,14 +77,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import com.example.data.AppSettings
 import com.example.data.AspectRatioMode
 import com.example.data.ControlAnimationStyle
-import com.example.data.DecoderMode
+import com.example.data.GlobalMotionStyle
 import com.example.data.MediaItemEntity
 import com.example.data.formatDuration
 import com.example.playback.PlaybackUiState
@@ -128,6 +127,8 @@ internal fun VideoPlayerControlsOverlay(
     durationMs: Long,
     shownPosMs: Long,
     isScrubbing: Boolean,
+    isHorizontalSeeking: Boolean = false,
+    seekDeltaMs: Long = 0L,
     scrubPreviewBitmap: Bitmap?,
     clockText: String,
     battery: BatterySnapshot,
@@ -153,8 +154,8 @@ internal fun VideoPlayerControlsOverlay(
     onBumpInteraction: () -> Unit,
 ) {
     val effectiveAnim = when {
-        settings.isLiteMode -> ControlAnimationStyle.FADE
-        settings.material3Expressive -> ControlAnimationStyle.BOUNCE
+        settings.isLiteMode || settings.globalMotionStyle == GlobalMotionStyle.REDUCED -> ControlAnimationStyle.FADE
+        settings.material3Expressive || settings.globalMotionStyle == GlobalMotionStyle.EXPRESSIVE -> ControlAnimationStyle.BOUNCE
         else -> settings.controlAnimationStyle
     }
     val enterAnim = when (effectiveAnim) {
@@ -182,7 +183,8 @@ internal fun VideoPlayerControlsOverlay(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isCompact = maxWidth < 520.dp
 
-            // ── Top Bar (responsive: hides clock/battery on narrow portrait so title breathes) ──
+            // ── Top Bar (hidden during horizontal swipe seek so only the default progress bar shows) ──
+            if (!isHorizontalSeeking) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -242,31 +244,6 @@ internal fun VideoPlayerControlsOverlay(
                     }
                 }
 
-                // Decoder Pill (48dp touch target)
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("player_decoder_cycle_pill"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        onClick = { onOpenPopup(PlayerPopup.DECODER); onBumpInteraction() },
-                        shape = if (settings.material3Expressive) RoundedCornerShape(50) else RoundedCornerShape(6.dp),
-                        color = Color.White.copy(alpha = 0.14f),
-                        border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.45f)),
-                        modifier = Modifier.minimumInteractiveComponentSize(),
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                            Text(
-                                text = if (playbackState.activeDecoderMode == DecoderMode.HW_SW) "HW+" else playbackState.activeDecoderMode.shortLabel,
-                                style = TechMonoStyle,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                }
-
                 IconButton(onClick = { onOpenPopup(PlayerPopup.AUDIO); onBumpInteraction() }) {
                     Icon(Icons.Rounded.Audiotrack, contentDescription = "Audio track", tint = Color.White)
                 }
@@ -284,45 +261,6 @@ internal fun VideoPlayerControlsOverlay(
                     Icon(Icons.Rounded.MoreVert, contentDescription = "More options", tint = Color.White)
                 }
             }
-
-            // ── Center Minimal Transport ──
-            Row(
-                modifier = Modifier.align(Alignment.Center),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (isCompact) 18.dp else 28.dp),
-            ) {
-                if (settings.showFrameStepButtons && !playbackState.isPlaying) {
-                    IconButton(onClick = { onStepFrame(false); onBumpInteraction() }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous frame", tint = Color.White.copy(0.85f), modifier = Modifier.size(30.dp))
-                    }
-                }
-                IconButton(onClick = { onSkipPrev(); onBumpInteraction() }, modifier = Modifier.size(52.dp)) {
-                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(38.dp))
-                }
-                Surface(
-                    onClick = { onTogglePlay(); onBumpInteraction() },
-                    shape = if (settings.material3Expressive) RoundedCornerShape(22.dp) else CircleShape,
-                    color = Color.Black.copy(alpha = 0.48f),
-                    border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.35f)),
-                    modifier = Modifier.size(68.dp).testTag("player_play_pause_button"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(42.dp),
-                        )
-                    }
-                }
-                IconButton(onClick = { onSkipNext(); onBumpInteraction() }, modifier = Modifier.size(52.dp)) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = Color.White, modifier = Modifier.size(38.dp))
-                }
-                if (settings.showFrameStepButtons && !playbackState.isPlaying) {
-                    IconButton(onClick = { onStepFrame(true); onBumpInteraction() }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Next frame", tint = Color.White.copy(0.85f), modifier = Modifier.size(30.dp))
-                    }
-                }
             }
 
             // ── Bottom Bar (de-duplicated & responsive for portrait vs landscape) ──
@@ -362,14 +300,40 @@ internal fun VideoPlayerControlsOverlay(
                                         .clip(RoundedCornerShape(8.dp)),
                                 )
                             }
-                            Text(formatDuration(shownPosMs), style = TimecodeMonoStyle, color = Color.White)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(formatDuration(shownPosMs), style = TimecodeMonoStyle, color = Color.White)
+                                if (isHorizontalSeeking) {
+                                    val deltaSign = if (seekDeltaMs >= 0L) "+" else "-"
+                                    Text(
+                                        text = "($deltaSign${formatDuration(kotlin.math.abs(seekDeltaMs))})",
+                                        style = TimecodeMonoStyle,
+                                        color = themePrimary,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
                 // Seekbar
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(formatDuration(shownPosMs), style = TimecodeMonoStyle, color = Color.White)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(formatDuration(shownPosMs), style = TimecodeMonoStyle, color = Color.White)
+                        if (isHorizontalSeeking) {
+                            val deltaSign = if (seekDeltaMs >= 0L) "+" else "-"
+                            Text(
+                                text = "($deltaSign${formatDuration(kotlin.math.abs(seekDeltaMs))})",
+                                style = TimecodeMonoStyle,
+                                color = themePrimary,
+                            )
+                        }
+                    }
                     Slider(
                         value = shownPosMs.toFloat(),
                         onValueChange = onScrubChange,
@@ -399,68 +363,130 @@ internal fun VideoPlayerControlsOverlay(
                     }
                 }
 
-                // Clean Action Row (portrait keeps 5 core controls; landscape adds Speed + Repeat)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onLock) {
-                            Icon(Icons.Rounded.Lock, contentDescription = "Lock screen", tint = Color.White)
-                        }
-                        IconButton(onClick = { onToggleMute(); onBumpInteraction() }) {
-                            Icon(
-                                imageVector = if (playbackState.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                contentDescription = if (playbackState.isMuted) "Unmute" else "Mute",
-                                tint = if (playbackState.isMuted) boostAmber else Color.White,
-                            )
-                        }
-                    }
-
-                    if (!isCompact) {
-                        Surface(
-                            onClick = { onOpenPopup(PlayerPopup.SPEED); onBumpInteraction() },
-                            shape = RoundedCornerShape(50),
-                            color = if (playbackState.speed != 1f) themePrimary.copy(alpha = 0.24f) else Color.Transparent,
-                            modifier = Modifier.minimumInteractiveComponentSize(),
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                Text(
-                                    text = String.format(Locale.US, "%.2g×", playbackState.speed),
-                                    style = TechMonoStyle,
-                                    color = if (playbackState.speed != 1f) themePrimary else Color.White,
-                                )
-                            }
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!isCompact) {
-                            IconButton(onClick = { onCycleRepeat(); onBumpInteraction() }) {
+                if (!isHorizontalSeeking) {
+                    // Transport Row directly below progressbar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        if (settings.showFrameStepButtons && !playbackState.isPlaying) {
+                            IconButton(
+                                onClick = { onStepFrame(false); onBumpInteraction() },
+                                modifier = Modifier.size(48.dp),
+                            ) {
                                 Icon(
-                                    imageVector = if (playbackState.repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                                    contentDescription = "Repeat mode",
-                                    tint = if (playbackState.repeatMode != Player.REPEAT_MODE_OFF) themePrimary else Color.White,
+                                    Icons.Rounded.ChevronLeft,
+                                    contentDescription = "Previous frame",
+                                    tint = Color.White.copy(0.85f),
+                                    modifier = Modifier.size(28.dp),
                                 )
                             }
                         }
-                        IconButton(onClick = onEnterPip) {
-                            Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Picture in picture", tint = Color.White)
-                        }
-                        IconButton(onClick = onRotate) {
+                        IconButton(
+                            onClick = { onSkipPrev(); onBumpInteraction() },
+                            modifier = Modifier.size(48.dp),
+                        ) {
                             Icon(
-                                Icons.Rounded.ScreenRotation,
-                                contentDescription = "Rotate screen",
-                                tint = if (isLandscape) themePrimary else Color.White,
+                                Icons.Rounded.SkipPrevious,
+                                contentDescription = "Previous",
+                                tint = Color.White,
+                                modifier = Modifier.size(32.dp),
                             )
                         }
-                        IconButton(onClick = onCycleAspect) {
+                        Surface(
+                            onClick = { onTogglePlay(); onBumpInteraction() },
+                            shape = if (settings.material3Expressive) RoundedCornerShape(18.dp) else CircleShape,
+                            color = Color.Black.copy(alpha = 0.48f),
+                            border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .padding(horizontal = if (isCompact) 14.dp else 22.dp)
+                                .size(52.dp)
+                                .testTag("player_play_pause_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(32.dp),
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onSkipNext(); onBumpInteraction() },
+                            modifier = Modifier.size(48.dp),
+                        ) {
                             Icon(
-                                Icons.Rounded.AspectRatio,
-                                contentDescription = "Aspect ratio (${aspectRatioMode.label})",
-                                tint = if (aspectRatioMode != AspectRatioMode.FIT) themePrimary else Color.White,
+                                Icons.Rounded.SkipNext,
+                                contentDescription = "Next",
+                                tint = Color.White,
+                                modifier = Modifier.size(32.dp),
                             )
+                        }
+                        if (settings.showFrameStepButtons && !playbackState.isPlaying) {
+                            IconButton(
+                                onClick = { onStepFrame(true); onBumpInteraction() },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ChevronRight,
+                                    contentDescription = "Next frame",
+                                    tint = Color.White.copy(0.85f),
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Bottom Utility Row (Speed changer moved to 3-dot Options menu)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = onLock) {
+                                Icon(Icons.Rounded.Lock, contentDescription = "Lock screen", tint = Color.White)
+                            }
+                            IconButton(onClick = { onToggleMute(); onBumpInteraction() }) {
+                                Icon(
+                                    imageVector = if (playbackState.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = if (playbackState.isMuted) "Unmute" else "Mute",
+                                    tint = if (playbackState.isMuted) boostAmber else Color.White,
+                                )
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!isCompact) {
+                                IconButton(onClick = { onCycleRepeat(); onBumpInteraction() }) {
+                                    Icon(
+                                        imageVector = if (playbackState.repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                        contentDescription = "Repeat mode",
+                                        tint = if (playbackState.repeatMode != Player.REPEAT_MODE_OFF) themePrimary else Color.White,
+                                    )
+                                }
+                            }
+                            IconButton(onClick = onEnterPip) {
+                                Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Picture in picture", tint = Color.White)
+                            }
+                            IconButton(onClick = onRotate) {
+                                Icon(
+                                    Icons.Rounded.ScreenRotation,
+                                    contentDescription = "Rotate screen",
+                                    tint = if (isLandscape) themePrimary else Color.White,
+                                )
+                            }
+                            IconButton(onClick = onCycleAspect) {
+                                Icon(
+                                    Icons.Rounded.AspectRatio,
+                                    contentDescription = "Aspect ratio (${aspectRatioMode.label})",
+                                    tint = if (aspectRatioMode != AspectRatioMode.FIT) themePrimary else Color.White,
+                                )
+                            }
                         }
                     }
                 }

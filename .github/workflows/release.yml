@@ -9,6 +9,15 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      bump_type:
+        description: 'Version bump type (starting from 0.0.1)'
+        type: choice
+        options:
+          - none
+          - patch
+          - minor
+          - major
+        default: 'patch'
       release_tag:
         description: 'Release tag (leave empty to use v<versionName>)'
         type: string
@@ -28,6 +37,9 @@ jobs:
     outputs:
       app_name: ${{ steps.extract.outputs.app_name }}
       version: ${{ steps.extract.outputs.version }}
+      version_code: ${{ steps.extract.outputs.version_code }}
+      bumped: ${{ steps.extract.outputs.bumped }}
+      build_ref: ${{ steps.extract.outputs.build_ref }}
       tag: ${{ steps.extract.outputs.tag }}
       media3_nextlib: ${{ steps.extract.outputs.media3_nextlib }}
       nextlib_ver: ${{ steps.extract.outputs.nextlib_ver }}
@@ -43,15 +55,56 @@ jobs:
             gradle/libs.versions.toml
           sparse-checkout-cone-mode: false
 
-      - name: Extract app name, exact versions, and release tag
+      - name: Extract or bump app version and release tag
         id: extract
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
+          BUMP_TYPE: ${{ inputs.bump_type || 'none' }}
         run: |
           APP_NAME=$(grep -oP 'rootProject\.name\s*=\s*"\K[^"]+' settings.gradle.kts | head -n1 | tr ' ' '-')
           APP_NAME="${APP_NAME:-VortexPlay}"
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
-          VERSION="${VERSION:-1.0}"
+          VERSION="${VERSION:-0.0.1}"
+          VERSION_CODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n1)
+          VERSION_CODE="${VERSION_CODE:-1}"
+          BUMPED="false"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "$BUMP_TYPE" != "none" ]; then
+            IFS='.' read -r MAJOR MINOR PATCH <<< "${VERSION}"
+            MAJOR="${MAJOR:-0}"
+            MINOR="${MINOR:-0}"
+            PATCH="${PATCH:-1}"
+            case "$BUMP_TYPE" in
+              major)
+                MAJOR=$((MAJOR + 1))
+                MINOR=0
+                PATCH=0
+                ;;
+              minor)
+                MINOR=$((MINOR + 1))
+                PATCH=0
+                ;;
+              patch)
+                PATCH=$((PATCH + 1))
+                ;;
+            esac
+            VERSION="${MAJOR}.${MINOR}.${PATCH}"
+            VERSION_CODE=$((VERSION_CODE + 1))
+            BUMPED="true"
+
+            sed -i -E "s/versionCode = [0-9]+/versionCode = ${VERSION_CODE}/" app/build.gradle.kts
+            sed -i -E "s/versionName = \"[^\"]+\"/versionName = \"${VERSION}\"/" app/build.gradle.kts
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add app/build.gradle.kts
+            git commit -m "chore(release): bump version to v${VERSION} (${VERSION_CODE}) [skip ci]"
+            git push origin "HEAD:${{ github.ref_name }}"
+            BUILD_REF=$(git rev-parse HEAD)
+          else
+            BUILD_REF="${{ github.sha }}"
+          fi
+
           MEDIA3_NEXTLIB=$(grep -oP '^media3\s*=\s*"\K[^"]+' gradle/libs.versions.toml | head -n1)
           NEXTLIB_VER=$(grep -oP '^nextlibMedia3Ext\s*=\s*"\K[^"]+' gradle/libs.versions.toml | head -n1)
           MEDIA3_JELLYFIN=$(grep -oP '^media3Jellyfin\s*=\s*"\K[^"]+' gradle/libs.versions.toml | head -n1)
@@ -67,6 +120,9 @@ jobs:
 
           echo "app_name=${APP_NAME}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "bumped=${BUMPED}" >> "$GITHUB_OUTPUT"
+          echo "build_ref=${BUILD_REF}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "media3_nextlib=${MEDIA3_NEXTLIB}" >> "$GITHUB_OUTPUT"
           echo "nextlib_ver=${NEXTLIB_VER}" >> "$GITHUB_OUTPUT"
@@ -89,6 +145,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.build_ref }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -177,9 +235,10 @@ jobs:
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           APKSIGNER=$(find "$SDK_ROOT/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -n1)
           ZIPALIGN=$(find "$SDK_ROOT/build-tools" -type f -name zipalign 2>/dev/null | sort -V | tail -n1)
+          AAPT2=$(find "$SDK_ROOT/build-tools" -type f -name aapt2 2>/dev/null | sort -V | tail -n1)
 
-          if [ -z "$APKSIGNER" ] || [ -z "$ZIPALIGN" ]; then
-            echo "::error::apksigner or zipalign not found under ${SDK_ROOT}/build-tools"
+          if [ -z "$APKSIGNER" ] || [ -z "$ZIPALIGN" ] || [ -z "$AAPT2" ]; then
+            echo "::error::apksigner, zipalign, or aapt2 not found under ${SDK_ROOT}/build-tools"
             exit 1
           fi
 
@@ -198,6 +257,7 @@ jobs:
             local src="$1"
             local abi_label="$2"
             local dst="${DIST_DIR}/${APP_NAME}-${ENGINE_TITLE}-${VERSION}-${abi_label}.apk"
+            local expected_pkg="com.aistudio.vortexplay.mrxvkp.${{ matrix.engine_id }}"
 
             if [ -z "$src" ] || [ ! -f "$src" ]; then
               echo "::error::Expected APK not found for ${ENGINE_TITLE} ${abi_label}"
@@ -207,36 +267,49 @@ jobs:
 
             cp "$src" "$dst"
 
-            if ! "$APKSIGNER" verify --min-sdk-version 28 --print-certs "$dst" > /dev/null 2>&1; then
-              local aligned="${dst}.aligned"
-              "$ZIPALIGN" -f -p 4 "$dst" "$aligned"
-              mv "$aligned" "$dst"
-              "$APKSIGNER" sign \
-                --ks "$KEYSTORE" \
-                --ks-pass pass:android \
-                --ks-key-alias androiddebugkey \
-                --key-pass pass:android \
-                --v1-signing-enabled true \
-                --v2-signing-enabled true \
-                --v3-signing-enabled true \
-                "$dst"
+            # Enforce 16KB page-size alignment for uncompressed native libs (Android 15/16+ requirement)
+            local aligned="${dst}.aligned"
+            "$ZIPALIGN" -f -P 16 4 "$dst" "$aligned"
+            mv "$aligned" "$dst"
+
+            # Always sign with v1+v2+v3 schemes using the repository keystore for maximum device compatibility
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE" \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --min-sdk-version 28 \
+              "$dst"
+
+            "$ZIPALIGN" -c -P 16 4 "$dst"
+
+            local badging
+            badging=$("$AAPT2" dump badging "$dst")
+            if ! echo "$badging" | grep -q "package: name='${expected_pkg}'"; then
+              echo "::error::Unexpected package name in ${dst}; expected ${expected_pkg}"
+              echo "$badging" | head -n 5
+              exit 1
+            fi
+
+            if "$AAPT2" dump permissions "$dst" | grep -qE "android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE|CHANGE_NETWORK_STATE|CHANGE_WIFI_STATE)"; then
+              echo "::error::Network permission leaked into ${dst}!"
+              "$AAPT2" dump permissions "$dst"
+              exit 1
             fi
 
             echo "Verified: $dst"
-            "$APKSIGNER" verify --min-sdk-version 28 --print-certs "$dst" | grep -E "DN:|SHA-256"
+            echo "$badging" | grep -E "^(package:|native-code:|application-label:|targetSdkVersion:)"
+            "$APKSIGNER" verify --verbose --min-sdk-version 28 --print-certs "$dst" | grep -E "Verified using|DN:|SHA-256"
           }
 
           process_apk "$(find_apk arm64-v8a)" "Arm64"
           process_apk "$(find_apk armeabi-v7a)" "Arm"
           process_apk "$(find_apk universal)" "universal"
 
-          MANIFEST="app/build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ] && grep -qE "android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE|CHANGE_NETWORK_STATE|CHANGE_WIFI_STATE)" "$MANIFEST"; then
-            echo "::error::Network permission leaked into ${ENGINE_TITLE} release manifest!"
-            grep -n "uses-permission" "$MANIFEST"
-            exit 1
-          fi
-          echo "Offline manifest check passed for ${ENGINE_TITLE}."
+          echo "Offline manifest, package, 16KB alignment, and signature checks passed for ${ENGINE_TITLE}."
           ls -lh "$DIST_DIR"
 
       - name: Upload ${{ matrix.engine_title }} APKs
@@ -284,4 +357,6 @@ jobs:
             - **Arm64 (`arm64-v8a`)**: `${{ needs.meta.outputs.app_name }}-Jellyfin-${{ needs.meta.outputs.version }}-Arm64.apk`
             - **Arm (`armeabi-v7a`)**: `${{ needs.meta.outputs.app_name }}-Jellyfin-${{ needs.meta.outputs.version }}-Arm.apk`
             - **Universal**: `${{ needs.meta.outputs.app_name }}-Jellyfin-${{ needs.meta.outputs.version }}-universal.apk`
+
+            > **Install note**: Use **Arm64** (or **universal**) on modern 64-bit phones. If updating from an older build signed with a different key or with a higher `versionCode`, uninstall that older edition first.
           files: dist/*

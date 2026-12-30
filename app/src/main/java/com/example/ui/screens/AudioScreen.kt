@@ -161,7 +161,7 @@ fun AudioLibraryScreen(
     onScanStorage: (AppSettings?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(settings.musicStartTab.index.coerceIn(0, MUSIC_TABS.lastIndex)) }
     var selectedFolderFilter by remember { mutableStateOf<String?>(null) }
     var folderMenuOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
@@ -181,13 +181,24 @@ fun AudioLibraryScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris -> if (uris.isNotEmpty()) onImportAudio(uris) }
 
-    val allFolders = remember(tracks) {
-        tracks.map { it.folderName.ifBlank { "Internal" } }.distinct().sortedBy { it.lowercase(Locale.US) }
+    val visibleTracks = remember(tracks, settings.excludedFolderNames, settings.minAudioDurationSec) {
+        val excluded = settings.excludedFolderNames.map { it.trim().lowercase(Locale.US) }.toSet()
+        val minMs = settings.minAudioDurationSec.coerceAtLeast(0) * 1000L
+        tracks.filter { t ->
+            val folder = t.folderName.ifBlank { "Internal" }.trim().lowercase(Locale.US)
+            val excludedMatch = excluded.isNotEmpty() && folder in excluded
+            val tooShort = minMs > 0L && t.durationMs in 1L until minMs
+            !excludedMatch && !tooShort
+        }
     }
 
-    val filteredTracks = remember(tracks, selectedFolderFilter, searchQuery, settings.sortField, settings.sortAscending) {
+    val allFolders = remember(visibleTracks) {
+        visibleTracks.map { it.folderName.ifBlank { "Internal" } }.distinct().sortedBy { it.lowercase(Locale.US) }
+    }
+
+    val filteredTracks = remember(visibleTracks, selectedFolderFilter, searchQuery, settings.sortField, settings.sortAscending) {
         val q = searchQuery.trim()
-        val base = tracks.filter { t ->
+        val base = visibleTracks.filter { t ->
             val matchesFolder = selectedFolderFilter == null || t.folderName.ifBlank { "Internal" } == selectedFolderFilter
             val matchesQuery = q.isEmpty() ||
                 t.title.contains(q, ignoreCase = true) ||
@@ -289,7 +300,7 @@ fun AudioLibraryScreen(
                         onDismissRequest = { folderMenuOpen = false },
                     ) {
                         DropdownMenuItem(
-                            text = { Text("All folders (${tracks.size})") },
+                            text = { Text("All folders (${visibleTracks.size})") },
                             trailingIcon = {
                                 if (selectedFolderFilter == null) Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
                             },
@@ -302,7 +313,7 @@ fun AudioLibraryScreen(
                             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         }
                         allFolders.forEach { folder ->
-                            val count = tracks.count { it.folderName.ifBlank { "Internal" } == folder }
+                            val count = visibleTracks.count { it.folderName.ifBlank { "Internal" } == folder }
                             DropdownMenuItem(
                                 leadingIcon = { Icon(Icons.Rounded.Folder, null, modifier = Modifier.size(18.dp)) },
                                 text = { Text("$folder ($count)") },

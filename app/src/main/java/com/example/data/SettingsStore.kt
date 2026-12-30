@@ -114,6 +114,43 @@ class SettingsStore(private val context: Context) {
         val SHOW_HIDDEN = booleanPreferencesKey("show_hidden")
         val RECOGNIZE_NOMEDIA = booleanPreferencesKey("recognize_nomedia")
         val AUTO_SCAN_LAUNCH = booleanPreferencesKey("auto_scan_launch")
+        // Extended customization & codec optimization keys
+        val START_TAB_ROUTE = stringPreferencesKey("start_tab_route")
+        val GRID_COLUMNS = intPreferencesKey("grid_columns")
+        val COMPACT_LIBRARY_CARDS = booleanPreferencesKey("compact_library_cards")
+        val SHOW_MINI_PLAYER_HOME = booleanPreferencesKey("show_mini_player_home")
+        val CORNER_RADIUS_PRESET = stringPreferencesKey("corner_radius_preset")
+        val FONT_SCALE_PRESET = stringPreferencesKey("font_scale_preset")
+        val HIGH_CONTRAST_BORDERS = booleanPreferencesKey("high_contrast_borders")
+        val UI_BLUR_STRENGTH_DP = intPreferencesKey("ui_blur_strength_dp")
+        val GLOBAL_MOTION_STYLE = stringPreferencesKey("global_motion_style")
+        val ANIMATE_AUDIO_WAVEFORM = booleanPreferencesKey("animate_audio_waveform")
+        val ANIMATE_BOTTOM_NAV_ICONS = booleanPreferencesKey("animate_bottom_nav_icons")
+        val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
+        val AUTO_ROTATE_TO_VIDEO = booleanPreferencesKey("auto_rotate_to_video")
+        val SHOW_SEEK_PREVIEWS = booleanPreferencesKey("show_seek_previews")
+        val PAUSE_ON_EXIT_VIDEO = booleanPreferencesKey("pause_on_exit_video")
+        val INVERT_GESTURE_SIDES = booleanPreferencesKey("invert_gesture_sides")
+        val MUSIC_START_TAB = stringPreferencesKey("music_start_tab")
+        val ALBUM_ART_STYLE = stringPreferencesKey("album_art_style")
+        val MUSIC_SHOW_CODEC_BADGE = booleanPreferencesKey("music_show_codec_badge")
+        val MUSIC_SHOW_WAVE_BARS = booleanPreferencesKey("music_show_wave_bars")
+        val GAPLESS_AUDIO = booleanPreferencesKey("gapless_audio")
+        val MUSIC_SHOW_LYRICS = booleanPreferencesKey("music_show_lyrics")
+        val PAUSE_HEADSET_UNPLUG = booleanPreferencesKey("pause_headset_unplug")
+        val FLOAT_AUDIO_OUTPUT = booleanPreferencesKey("float_audio_output")
+        val PREFERRED_AUDIO_LANG = stringPreferencesKey("preferred_audio_lang")
+        val PREFERRED_SUB_LANG = stringPreferencesKey("preferred_sub_lang")
+        val SUB_BOLD_TEXT = booleanPreferencesKey("sub_bold_text")
+        val SUB_BOTTOM_MARGIN = floatPreferencesKey("sub_bottom_margin")
+        val BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
+        val FRAME_RATE_MATCHING = booleanPreferencesKey("frame_rate_matching")
+        val HARDWARE_TUNNELING = booleanPreferencesKey("hardware_tunneling")
+        val TS_NON_IDR_RECOVERY = booleanPreferencesKey("ts_non_idr_recovery")
+        val EXCLUDED_FOLDERS = stringPreferencesKey("excluded_folders")
+        val MIN_VIDEO_DUR_SEC = intPreferencesKey("min_video_dur_sec")
+        val MIN_AUDIO_DUR_SEC = intPreferencesKey("min_audio_dur_sec")
+        val RESCAN_ON_RESUME = booleanPreferencesKey("rescan_on_resume")
     }
 
     val settingsFlow: Flow<AppSettings> = context.vortexDataStore.data.map { prefs ->
@@ -224,6 +261,47 @@ class SettingsStore(private val context: Context) {
             showHiddenFilesAndFolders = prefs[Keys.SHOW_HIDDEN] ?: true,
             recognizeNoMedia = prefs[Keys.RECOGNIZE_NOMEDIA] ?: false,
             autoScanOnLaunch = prefs[Keys.AUTO_SCAN_LAUNCH] ?: true,
+            startTabRoute = prefs[Keys.START_TAB_ROUTE]?.takeIf { it in BottomBarConfig.ALL_TABS } ?: BottomBarConfig.TAB_VIDEOS,
+            gridColumns = (prefs[Keys.GRID_COLUMNS] ?: 2).coerceIn(2, 4),
+            compactLibraryCards = prefs[Keys.COMPACT_LIBRARY_CARDS] ?: false,
+            showMiniPlayerOnHome = prefs[Keys.SHOW_MINI_PLAYER_HOME] ?: true,
+            cornerRadiusPreset = parseEnum(prefs[Keys.CORNER_RADIUS_PRESET], CornerRadiusPreset.DEFAULT),
+            fontScalePreset = parseEnum(prefs[Keys.FONT_SCALE_PRESET], FontScalePreset.DEFAULT),
+            highContrastBorders = prefs[Keys.HIGH_CONTRAST_BORDERS] ?: false,
+            uiBlurStrengthDp = (prefs[Keys.UI_BLUR_STRENGTH_DP] ?: 20).coerceIn(8, 32),
+            globalMotionStyle = parseEnum(prefs[Keys.GLOBAL_MOTION_STYLE], GlobalMotionStyle.SMOOTH),
+            animateAudioWaveform = prefs[Keys.ANIMATE_AUDIO_WAVEFORM] ?: true,
+            animateBottomNavIcons = prefs[Keys.ANIMATE_BOTTOM_NAV_ICONS] ?: true,
+            hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
+            autoRotateToVideo = prefs[Keys.AUTO_ROTATE_TO_VIDEO] ?: true,
+            showSeekPreviewThumbnails = prefs[Keys.SHOW_SEEK_PREVIEWS] ?: true,
+            pauseOnExitVideo = prefs[Keys.PAUSE_ON_EXIT_VIDEO] ?: true,
+            invertGestureSides = prefs[Keys.INVERT_GESTURE_SIDES] ?: false,
+            musicStartTab = parseEnum(prefs[Keys.MUSIC_START_TAB], MusicStartTab.SONGS),
+            albumArtStyle = parseEnum(prefs[Keys.ALBUM_ART_STYLE], AlbumArtStyle.ROUNDED),
+            musicShowCodecBadge = prefs[Keys.MUSIC_SHOW_CODEC_BADGE] ?: true,
+            musicShowWaveBars = prefs[Keys.MUSIC_SHOW_WAVE_BARS] ?: true,
+            gaplessAudioPlayback = prefs[Keys.GAPLESS_AUDIO] ?: true,
+            musicShowLyricsToggle = prefs[Keys.MUSIC_SHOW_LYRICS] ?: true,
+            pauseOnHeadsetUnplug = prefs[Keys.PAUSE_HEADSET_UNPLUG] ?: true,
+            floatAudioOutput = prefs[Keys.FLOAT_AUDIO_OUTPUT] ?: true,
+            preferredAudioLanguage = parseEnum(prefs[Keys.PREFERRED_AUDIO_LANG], PreferredLanguage.AUTO),
+            preferredSubtitleLanguage = parseEnum(prefs[Keys.PREFERRED_SUB_LANG], PreferredLanguage.AUTO),
+            subtitleBoldText = prefs[Keys.SUB_BOLD_TEXT] ?: false,
+            subtitleBottomMarginFraction = (prefs[Keys.SUB_BOTTOM_MARGIN] ?: 0.08f).coerceIn(0.04f, 0.28f),
+            bufferProfile = parseEnum(prefs[Keys.BUFFER_PROFILE], BufferProfile.AUTO),
+            frameRateMatching = prefs[Keys.FRAME_RATE_MATCHING] ?: true,
+            hardwareTunneling = prefs[Keys.HARDWARE_TUNNELING] ?: false,
+            tsNonIdrRecovery = prefs[Keys.TS_NON_IDR_RECOVERY] ?: true,
+            excludedFolderNames = prefs[Keys.EXCLUDED_FOLDERS]
+                ?.split("|")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                ?: emptyList(),
+            minVideoDurationSec = (prefs[Keys.MIN_VIDEO_DUR_SEC] ?: 0).coerceIn(0, 600),
+            minAudioDurationSec = (prefs[Keys.MIN_AUDIO_DUR_SEC] ?: 0).coerceIn(0, 600),
+            rescanOnResume = prefs[Keys.RESCAN_ON_RESUME] ?: false,
         )
     }
 
@@ -319,6 +397,42 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.SHOW_HIDDEN] = s.showHiddenFilesAndFolders
             prefs[Keys.RECOGNIZE_NOMEDIA] = s.recognizeNoMedia
             prefs[Keys.AUTO_SCAN_LAUNCH] = s.autoScanOnLaunch
+            prefs[Keys.START_TAB_ROUTE] = s.startTabRoute
+            prefs[Keys.GRID_COLUMNS] = s.gridColumns.coerceIn(2, 4)
+            prefs[Keys.COMPACT_LIBRARY_CARDS] = s.compactLibraryCards
+            prefs[Keys.SHOW_MINI_PLAYER_HOME] = s.showMiniPlayerOnHome
+            prefs[Keys.CORNER_RADIUS_PRESET] = s.cornerRadiusPreset.name
+            prefs[Keys.FONT_SCALE_PRESET] = s.fontScalePreset.name
+            prefs[Keys.HIGH_CONTRAST_BORDERS] = s.highContrastBorders
+            prefs[Keys.UI_BLUR_STRENGTH_DP] = s.uiBlurStrengthDp.coerceIn(8, 32)
+            prefs[Keys.GLOBAL_MOTION_STYLE] = s.globalMotionStyle.name
+            prefs[Keys.ANIMATE_AUDIO_WAVEFORM] = s.animateAudioWaveform
+            prefs[Keys.ANIMATE_BOTTOM_NAV_ICONS] = s.animateBottomNavIcons
+            prefs[Keys.HAPTIC_FEEDBACK] = s.hapticFeedbackEnabled
+            prefs[Keys.AUTO_ROTATE_TO_VIDEO] = s.autoRotateToVideo
+            prefs[Keys.SHOW_SEEK_PREVIEWS] = s.showSeekPreviewThumbnails
+            prefs[Keys.PAUSE_ON_EXIT_VIDEO] = s.pauseOnExitVideo
+            prefs[Keys.INVERT_GESTURE_SIDES] = s.invertGestureSides
+            prefs[Keys.MUSIC_START_TAB] = s.musicStartTab.name
+            prefs[Keys.ALBUM_ART_STYLE] = s.albumArtStyle.name
+            prefs[Keys.MUSIC_SHOW_CODEC_BADGE] = s.musicShowCodecBadge
+            prefs[Keys.MUSIC_SHOW_WAVE_BARS] = s.musicShowWaveBars
+            prefs[Keys.GAPLESS_AUDIO] = s.gaplessAudioPlayback
+            prefs[Keys.MUSIC_SHOW_LYRICS] = s.musicShowLyricsToggle
+            prefs[Keys.PAUSE_HEADSET_UNPLUG] = s.pauseOnHeadsetUnplug
+            prefs[Keys.FLOAT_AUDIO_OUTPUT] = s.floatAudioOutput
+            prefs[Keys.PREFERRED_AUDIO_LANG] = s.preferredAudioLanguage.name
+            prefs[Keys.PREFERRED_SUB_LANG] = s.preferredSubtitleLanguage.name
+            prefs[Keys.SUB_BOLD_TEXT] = s.subtitleBoldText
+            prefs[Keys.SUB_BOTTOM_MARGIN] = s.subtitleBottomMarginFraction.coerceIn(0.04f, 0.28f)
+            prefs[Keys.BUFFER_PROFILE] = s.bufferProfile.name
+            prefs[Keys.FRAME_RATE_MATCHING] = s.frameRateMatching
+            prefs[Keys.HARDWARE_TUNNELING] = s.hardwareTunneling
+            prefs[Keys.TS_NON_IDR_RECOVERY] = s.tsNonIdrRecovery
+            prefs[Keys.EXCLUDED_FOLDERS] = s.excludedFolderNames.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("|")
+            prefs[Keys.MIN_VIDEO_DUR_SEC] = s.minVideoDurationSec.coerceIn(0, 600)
+            prefs[Keys.MIN_AUDIO_DUR_SEC] = s.minAudioDurationSec.coerceIn(0, 600)
+            prefs[Keys.RESCAN_ON_RESUME] = s.rescanOnResume
         }
     }
 

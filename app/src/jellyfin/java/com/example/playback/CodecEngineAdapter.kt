@@ -30,6 +30,7 @@ object CodecEngineAdapter {
     fun buildRenderersFactory(
         context: Context,
         syncOffsets: PlaybackSyncOffsets,
+        floatAudioOutput: Boolean = true,
     ): DefaultRenderersFactory {
         return object : DefaultRenderersFactory(context) {
             override fun createRenderers(
@@ -58,7 +59,23 @@ object CodecEngineAdapter {
                     }
                 }.toTypedArray()
             }
+        }.apply {
+            setEnableAudioFloatOutput(floatAudioOutput)
+            setEnableAudioTrackPlaybackParams(true)
+            setAllowedVideoJoiningTimeMs(3_000L)
         }
+    }
+
+    fun isFfmpegPreferredAudioMime(mimeType: String): Boolean {
+        val lower = mimeType.lowercase()
+        return lower.contains("ac3") ||
+            lower.contains("eac3") ||
+            lower.contains("dts") ||
+            lower.contains("true-hd") ||
+            lower.contains("truehd") ||
+            lower.contains("alac") ||
+            lower.contains("flac") ||
+            lower.contains("wma")
     }
 
     fun isAvailable(): Boolean {

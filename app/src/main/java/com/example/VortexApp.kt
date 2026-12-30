@@ -12,9 +12,14 @@ import com.example.data.RamDetector
 import com.example.data.SettingsStore
 import com.example.data.VortexDatabase
 import com.example.playback.PlaybackController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import java.io.File
 
 class VortexApp : Application() {
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     lateinit var database: VortexDatabase
         private set
     lateinit var repository: MediaRepository

@@ -83,7 +83,6 @@ import androidx.media3.common.Player
 import com.example.data.AppSettings
 import com.example.data.AspectRatioMode
 import com.example.data.BookmarkEntity
-import com.example.data.DecoderMode
 import com.example.data.EqPreset
 import com.example.data.MediaItemEntity
 import com.example.data.TrackInfo
@@ -102,7 +101,6 @@ internal enum class DoubleTapZone { LEFT, CENTER, RIGHT }
 internal enum class PlayerPopup {
     NONE,
     MORE,
-    DECODER,
     SYNC,
     SUBTITLES,
     AUDIO,
@@ -316,15 +314,6 @@ internal fun PlayerPopupsHost(
     when (activePopup) {
         PlayerPopup.NONE -> Unit
 
-        PlayerPopup.DECODER -> DecoderPickerPopup(
-            currentMode = playbackState.activeDecoderMode,
-            themePrimary = themePrimary,
-            uiBlurEnabled = blur,
-            material3Expressive = expressive,
-            onSelectMode = { mode -> onUpdateSettings { it.copy(decoderMode = mode) } },
-            onDismiss = dismiss,
-        )
-
         PlayerPopup.SYNC -> SyncOffsetPopup(
             audioDelayMs = playbackState.audioDelayMs,
             subDelayMs = item?.subtitleDelayMs ?: 0L,
@@ -358,8 +347,8 @@ internal fun PlayerPopupsHost(
             ) {
                 MoreOptionTile(Icons.Rounded.Sync, "A/V Sync", hasSyncOffset, Modifier.weight(1f)) { onSelectPopup(PlayerPopup.SYNC) }
                 MoreOptionTile(Icons.Rounded.GraphicEq, "Equalizer", settings.eqEnabled, Modifier.weight(1f)) { onSelectPopup(PlayerPopup.EQ) }
+                MoreOptionTile(Icons.Rounded.Speed, "Speed", playbackState.speed != 1f, Modifier.weight(1f)) { onSelectPopup(PlayerPopup.SPEED) }
                 if (isCompact) {
-                    MoreOptionTile(Icons.Rounded.Speed, "Speed", playbackState.speed != 1f, Modifier.weight(1f)) { onSelectPopup(PlayerPopup.SPEED) }
                     MoreOptionTile(Icons.Rounded.Repeat, "Repeat", playbackState.repeatMode != Player.REPEAT_MODE_OFF, Modifier.weight(1f)) { onCycleRepeat() }
                 }
                 MoreOptionTile(Icons.Rounded.Tune, "Display", hasImageAdjust, Modifier.weight(1f)) { onSelectPopup(PlayerPopup.DISPLAY) }
@@ -725,60 +714,6 @@ internal fun PlayerPopupsHost(
             onUpdateSettings = onUpdateSettings,
             onDismiss = dismiss,
         )
-    }
-}
-
-@Composable
-internal fun DecoderPickerPopup(
-    currentMode: DecoderMode,
-    themePrimary: Color,
-    uiBlurEnabled: Boolean,
-    material3Expressive: Boolean,
-    onSelectMode: (DecoderMode) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    PlayerAnchoredPopup(
-        title = "Decoder / Codec",
-        alignment = Alignment.TopEnd,
-        topPadding = 56.dp,
-        endPadding = 84.dp,
-        maxWidth = 276.dp,
-        uiBlurEnabled = uiBlurEnabled,
-        material3Expressive = material3Expressive,
-        testTag = "player_decoder_popup",
-        onDismiss = onDismiss,
-    ) {
-        DecoderMode.entries.forEach { mode ->
-            val selected = currentMode == mode
-            Surface(
-                onClick = { onSelectMode(mode); onDismiss() },
-                shape = RoundedCornerShape(12.dp),
-                color = if (selected) themePrimary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
-                border = if (selected) BorderStroke(0.8.dp, themePrimary.copy(alpha = 0.6f)) else null,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            mode.label,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (selected) themePrimary else Color.White,
-                        )
-                        Text(
-                            mode.description,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.68f),
-                        )
-                    }
-                    if (selected) {
-                        Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = themePrimary, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-        }
     }
 }
 

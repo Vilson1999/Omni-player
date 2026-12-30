@@ -34,7 +34,7 @@ android {
     minSdk = 28
     targetSdk = 37
     versionCode = 1
-    versionName = "1.0"
+    versionName = "0.0.1"
 
     buildConfigField("String", "CODEC_ENGINE", "\"$codecEngine\"")
     buildConfigField(

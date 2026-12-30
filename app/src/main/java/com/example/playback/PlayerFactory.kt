@@ -34,25 +34,37 @@ import com.example.data.DecoderMode
 object PlayerFactory {
 
     private fun isSoftwareDecoder(info: MediaCodecInfo): Boolean {
-        val name = info.name.lowercase()
-        if (name.startsWith("c2.android.") || name.startsWith("omx.google.") ||
-            name.contains("ffmpeg") || name.contains("dav1d") || name.contains("libvpx")
-        ) {
-            return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (info.softwareOnly) return true
         }
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info.softwareOnly
+        val name = info.name.lowercase()
+        return name.startsWith("c2.android.") ||
+            name.startsWith("omx.google.") ||
+            name.contains("ffmpeg") ||
+            name.contains("dav1d") ||
+            name.contains("libvpx") ||
+            name.contains("sw.")
     }
 
     private fun isHardwareDecoder(info: MediaCodecInfo): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return info.hardwareAccelerated && !isSoftwareDecoder(info)
+        }
         return !isSoftwareDecoder(info)
     }
 
-    private fun buildCodecSelector(mode: DecoderMode): MediaCodecSelector {
+    private fun buildCodecSelector(mode: DecoderMode, preferFfmpegAudio: Boolean): MediaCodecSelector {
         return when (mode) {
             DecoderMode.HW -> MediaCodecSelector { mimeType, requiresSecure, requiresTunneling ->
                 val all = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecure, requiresTunneling)
-                // Strict HW stage: only hardware decoders so unsupported video/audio triggers auto-cascade to HW+SW
-                all.filter { isHardwareDecoder(it) }
+                val isAudio = mimeType.startsWith("audio/")
+                if (isAudio && preferFfmpegAudio && CodecEngineAdapter.isFfmpegPreferredAudioMime(mimeType)) {
+                    // For surround/lossless audio when FFmpeg is preferred, allow SW/FFmpeg fallback if HW lacks support
+                    all.sortedBy { info -> if (isSoftwareDecoder(info)) 0 else 1 }
+                } else {
+                    // Strict HW stage: only hardware decoders so unsupported video triggers auto-cascade to HW+SW
+                    all.filter { isHardwareDecoder(it) }
+                }
             }
 
             DecoderMode.SW -> MediaCodecSelector { mimeType, requiresSecure, requiresTunneling ->
@@ -63,8 +75,14 @@ object PlayerFactory {
 
             DecoderMode.HW_SW -> MediaCodecSelector { mimeType, requiresSecure, requiresTunneling ->
                 val all = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecure, requiresTunneling)
-                // Hybrid: prefer hardware-accelerated decoders first, followed by software decoders for seamless fallback
-                all.sortedBy { info -> if (isHardwareDecoder(info)) 0 else 1 }
+                val isAudio = mimeType.startsWith("audio/")
+                if (isAudio && preferFfmpegAudio && CodecEngineAdapter.isFfmpegPreferredAudioMime(mimeType)) {
+                    // Prefer FFmpeg / SW decoders for surround & lossless audio while keeping HW video
+                    all.sortedBy { info -> if (isSoftwareDecoder(info)) 0 else 1 }
+                } else {
+                    // Hybrid: prefer hardware-accelerated decoders first, followed by software decoders
+                    all.sortedBy { info -> if (isHardwareDecoder(info)) 0 else 1 }
+                }
             }
         }
     }
@@ -78,26 +96,41 @@ object PlayerFactory {
         val isLite = settings.isLiteMode
         val mode = modeOverride
 
-        val extensionMode = when (mode) {
-            DecoderMode.HW -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
-            DecoderMode.HW_SW -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
-            DecoderMode.SW -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+        val extensionMode = when {
+            mode == DecoderMode.SW -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+            mode == DecoderMode.HW_SW -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            settings.preferFfmpegAudio && !CodecEngineAdapter.hasSoftwareVideoDecoder -> {
+                // On Jellyfin (audio-only extension), allow FFmpeg audio even in HW mode for AC-3/DTS/TrueHD
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            }
+            else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
         }
 
-        val allowFallback = when (mode) {
-            DecoderMode.HW -> false
-            DecoderMode.HW_SW, DecoderMode.SW -> true
+        val allowFallback = when {
+            !settings.decoderFallback && mode == DecoderMode.HW -> false
+            mode == DecoderMode.HW -> false
+            else -> true
         }
 
-        val renderersFactory = CodecEngineAdapter.buildRenderersFactory(context, syncOffsets).apply {
+        val renderersFactory = CodecEngineAdapter.buildRenderersFactory(
+            context = context,
+            syncOffsets = syncOffsets,
+            floatAudioOutput = settings.floatAudioOutput && !isLite,
+        ).apply {
             setExtensionRendererMode(extensionMode)
             setEnableDecoderFallback(allowFallback)
-            setMediaCodecSelector(buildCodecSelector(mode))
-            // Keep async MediaCodec queueing active in Normal HW / HW+SW modes; disable in Lite/SW to reduce RAM & latency
-            if (settings.asyncCodecQueueing && !isLite && mode != DecoderMode.SW) {
-                forceEnableMediaCodecAsynchronousQueueing()
-            }
+            setMediaCodecSelector(buildCodecSelector(mode, settings.preferFfmpegAudio))
+            // Avoid forceEnableMediaCodecAsynchronousQueueing(): on many devices it freezes video frames
+            // after MediaCodec.flush() during seekTo while audio continues playing. Let Media3 manage defaults.
         }
+
+        val tsFlags = buildList {
+            add(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
+            if (settings.tsNonIdrRecovery) {
+                add(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
+                add(DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS)
+            }
+        }.fold(0) { acc, f -> acc or f }
 
         val extractorsFactory = DefaultExtractorsFactory().apply {
             setConstantBitrateSeekingEnabled(true)
@@ -108,8 +141,7 @@ object PlayerFactory {
             )
             setAdtsExtractorFlags(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING)
             setAmrExtractorFlags(AmrExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING)
-            setMp4ExtractorFlags(Mp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS)
-            setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
+            setTsExtractorFlags(tsFlags)
         }
 
         val mediaSourceFactory = DefaultMediaSourceFactory(
@@ -123,47 +155,41 @@ object PlayerFactory {
             } else {
                 TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
             }
-            setParameters(
-                buildUponParameters()
-                    .setExceedVideoConstraintsIfNecessary(true)
-                    .setExceedRendererCapabilitiesIfNecessary(mode == DecoderMode.HW_SW)
-                    .setAudioOffloadPreferences(
-                        TrackSelectionParameters.AudioOffloadPreferences.Builder()
-                            .setAudioOffloadMode(offloadMode)
-                            .setIsGaplessSupportRequired(false)
-                            .build()
-                    )
-                    .setTunnelingEnabled(false)
-            )
+            val params = buildUponParameters()
+                .setExceedVideoConstraintsIfNecessary(true)
+                .setExceedRendererCapabilitiesIfNecessary(mode == DecoderMode.HW_SW)
+                .setAudioOffloadPreferences(
+                    TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                        .setAudioOffloadMode(offloadMode)
+                        .setIsGaplessSupportRequired(settings.gaplessAudioPlayback)
+                        .build()
+                )
+                .setTunnelingEnabled(settings.hardwareTunneling && !isLite && mode == DecoderMode.HW)
+            if (settings.preferredAudioLanguage.code.isNotBlank()) {
+                params.setPreferredAudioLanguage(settings.preferredAudioLanguage.code)
+            }
+            if (settings.preferredSubtitleLanguage.code.isNotBlank()) {
+                params.setPreferredTextLanguage(settings.preferredSubtitleLanguage.code)
+            }
+            setParameters(params)
         }
 
-        val loadControl = if (isLite) {
-            // Lite mode: tight memory footprint tuned for 2–3 GB RAM devices with instant local seek resume
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(
-                    /* minBufferMs = */ 5_000,
-                    /* maxBufferMs = */ 15_000,
-                    /* bufferForPlaybackMs = */ 250,
-                    /* bufferForPlaybackAfterRebufferMs = */ 500,
-                )
-                .setTargetBufferBytes(12 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
-                .setBackBuffer(5_000, true)
-                .build()
-        } else {
-            // Normal mode: smooth 4K playback with low seek latency and 15s back buffer for instant -10s skips
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(
-                    /* minBufferMs = */ 15_000,
-                    /* maxBufferMs = */ 45_000,
-                    /* bufferForPlaybackMs = */ 250,
-                    /* bufferForPlaybackAfterRebufferMs = */ 500,
-                )
-                .setTargetBufferBytes(48 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
-                .setBackBuffer(15_000, true)
-                .build()
+        val effectiveProfile = when (settings.bufferProfile) {
+            com.example.data.BufferProfile.AUTO -> if (isLite) com.example.data.BufferProfile.LOW_RAM else com.example.data.BufferProfile.BALANCED
+            else -> settings.bufferProfile
         }
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ effectiveProfile.minBufferMs,
+                /* maxBufferMs = */ effectiveProfile.maxBufferMs,
+                /* bufferForPlaybackMs = */ 500,
+                /* bufferForPlaybackAfterRebufferMs = */ 750,
+            )
+            .setTargetBufferBytes(effectiveProfile.targetBufferMb * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .setBackBuffer(effectiveProfile.backBufferMs, true)
+            .build()
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -171,9 +197,15 @@ object PlayerFactory {
             .build()
 
         val seekParams = if (settings.fastKeyframeSeek) {
-            SeekParameters.CLOSEST_SYNC
+            SeekParameters.PREVIOUS_SYNC
         } else {
             SeekParameters.EXACT
+        }
+
+        val frameRateStrategy = if (settings.frameRateMatching) {
+            C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+        } else {
+            C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
         }
 
         return ExoPlayer.Builder(context, renderersFactory)
@@ -181,8 +213,9 @@ object PlayerFactory {
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
-            .setHandleAudioBecomingNoisy(true)
+            .setHandleAudioBecomingNoisy(settings.pauseOnHeadsetUnplug)
             .setWakeMode(C.WAKE_MODE_LOCAL)
+            .setVideoChangeFrameRateStrategy(frameRateStrategy)
             .setSeekParameters(seekParams)
             .build()
             .apply {

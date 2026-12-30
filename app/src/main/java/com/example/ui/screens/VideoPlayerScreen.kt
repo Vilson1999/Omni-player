@@ -141,6 +141,7 @@ fun VideoPlayerScreen(
 
     // Scrubbing & thumbnail preview (shared between slider and horizontal swipe-seek)
     var isScrubbing by remember { mutableStateOf(false) }
+    var resumeAfterScrub by remember { mutableStateOf(false) }
     var scrubPosMs by remember { mutableFloatStateOf(0f) }
     var scrubPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
@@ -185,15 +186,18 @@ fun VideoPlayerScreen(
     }
 
     // Auto portrait / landscape rotation matching the video's true displayed dimensions
-    LaunchedEffect(item?.id, playbackState.videoOrientation, manualOrientationOverride, isInPipMode) {
+    LaunchedEffect(item?.id, playbackState.videoOrientation, manualOrientationOverride, isInPipMode, settings.autoRotateToVideo) {
         if (isInPipMode) return@LaunchedEffect
         val targetLandscape = when (manualOrientationOverride) {
             true -> true
             false -> false
-            null -> when (playbackState.videoOrientation) {
-                VideoOrientation.LANDSCAPE -> true
-                VideoOrientation.PORTRAIT -> false
-                VideoOrientation.UNKNOWN -> return@LaunchedEffect
+            null -> {
+                if (!settings.autoRotateToVideo) return@LaunchedEffect
+                when (playbackState.videoOrientation) {
+                    VideoOrientation.LANDSCAPE -> true
+                    VideoOrientation.PORTRAIT -> false
+                    VideoOrientation.UNKNOWN -> return@LaunchedEffect
+                }
             }
         }
         isLandscape = targetLandscape
@@ -205,29 +209,29 @@ fun VideoPlayerScreen(
     }
 
     // Thumbnail preview while dragging bottom seekbar
-    LaunchedEffect(isScrubbing, scrubPosMs.toLong() / 2000L, item?.uriString, settings.isLiteMode) {
-        if (isScrubbing && item != null && !settings.isLiteMode) {
+    LaunchedEffect(isScrubbing, scrubPosMs.toLong() / 2000L, item?.uriString, settings.isLiteMode, settings.showSeekPreviewThumbnails) {
+        if (isScrubbing && item != null && !settings.isLiteMode && settings.showSeekPreviewThumbnails) {
             scrubPreviewBitmap = FramePreviewHelper.getScrubFrame(
                 context = context,
                 uriString = item.uriString,
                 positionMs = scrubPosMs.toLong(),
                 isLiteMode = settings.isLiteMode,
             )
-        } else if (!isScrubbing) {
+        } else if (!isScrubbing || !settings.showSeekPreviewThumbnails) {
             scrubPreviewBitmap = null
         }
     }
 
     // Thumbnail preview while horizontal swipe-seeking
-    LaunchedEffect(isHorizontalDragging, hudSeekTargetMs / 2000L, item?.uriString, settings.isLiteMode) {
-        if (isHorizontalDragging && item != null && !settings.isLiteMode) {
+    LaunchedEffect(isHorizontalDragging, hudSeekTargetMs / 2000L, item?.uriString, settings.isLiteMode, settings.showSeekPreviewThumbnails) {
+        if (isHorizontalDragging && item != null && !settings.isLiteMode && settings.showSeekPreviewThumbnails) {
             gesturePreviewBitmap = FramePreviewHelper.getScrubFrame(
                 context = context,
                 uriString = item.uriString,
                 positionMs = hudSeekTargetMs,
                 isLiteMode = settings.isLiteMode,
             )
-        } else if (!isHorizontalDragging) {
+        } else if (!isHorizontalDragging || !settings.showSeekPreviewThumbnails) {
             gesturePreviewBitmap = null
         }
     }
@@ -336,7 +340,11 @@ fun VideoPlayerScreen(
     }
 
     val durationMs = playbackState.durationMs.coerceAtLeast(1L)
-    val shownPosMs = if (isScrubbing) scrubPosMs.toLong() else playbackState.positionMs.coerceIn(0L, durationMs)
+    val shownPosMs = when {
+        isHorizontalDragging -> hudSeekTargetMs.coerceIn(0L, durationMs)
+        isScrubbing -> scrubPosMs.toLong().coerceIn(0L, durationMs)
+        else -> playbackState.positionMs.coerceIn(0L, durationMs)
+    }
     val hasSyncOffset = playbackState.audioDelayMs != 0L || (item?.subtitleDelayMs ?: 0L) != 0L
     val hasImageAdjust = isMirrored || nightDimStrength > 0f || warmthTintStrength > 0f || kotlin.math.abs(zoomScale - 1f) > 0.03f
 
@@ -403,10 +411,11 @@ fun VideoPlayerScreen(
                             android.graphics.Color.TRANSPARENT,
                             edgeType,
                             android.graphics.Color.BLACK,
-                            null,
+                            if (settings.subtitleBoldText) android.graphics.Typeface.DEFAULT_BOLD else null,
                         ),
                     )
                     sub.setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, settings.subtitleFontSizeSp)
+                    sub.setBottomPaddingFraction(settings.subtitleBottomMarginFraction.coerceIn(0.02f, 0.30f))
                 }
             },
             modifier = surfaceModifier,
@@ -487,6 +496,8 @@ fun VideoPlayerScreen(
                 onVolumeDelta = { adjustVolumeWithBoost(it) },
                 onHorizontalSeekStart = {
                     isHorizontalDragging = true
+                    resumeAfterScrub = playbackState.isPlaying
+                    if (playbackState.isPlaying) player.pause()
                     hudSeekDeltaMs = 0L
                     hudSeekTargetMs = playbackState.positionMs
                     hudMode = HudMode.SEEK
@@ -497,12 +508,18 @@ fun VideoPlayerScreen(
                     hudMode = HudMode.SEEK
                 },
                 onHorizontalSeekCommit = { targetMs ->
+                    val shouldResume = resumeAfterScrub
+                    resumeAfterScrub = false
                     isHorizontalDragging = false
                     onSeekTo(targetMs)
+                    if (shouldResume) player.play()
                     hudMode = HudMode.NONE
                 },
                 onHorizontalSeekCancel = {
+                    val shouldResume = resumeAfterScrub
+                    resumeAfterScrub = false
                     isHorizontalDragging = false
+                    if (shouldResume) player.play()
                     hudMode = HudMode.NONE
                 },
             )
@@ -534,16 +551,18 @@ fun VideoPlayerScreen(
             onClose = { onClose(false) },
         )
 
-        // Hide bottom/top controls while actively swipe-seeking so gesture seek bar never overlaps seekbar
+        // Show default bottom progress bar during horizontal swipe seek
         VideoPlayerControlsOverlay(
-            visible = controlsVisible && !isLocked && !isInPipMode && !isHorizontalDragging,
+            visible = (controlsVisible && !isLocked && !isInPipMode) || (isHorizontalDragging && !isLocked && !isInPipMode),
             item = item,
             playbackState = playbackState,
             settings = settings,
             durationMs = durationMs,
             shownPosMs = shownPosMs,
-            isScrubbing = isScrubbing,
-            scrubPreviewBitmap = scrubPreviewBitmap,
+            isScrubbing = isScrubbing || isHorizontalDragging,
+            isHorizontalSeeking = isHorizontalDragging,
+            seekDeltaMs = hudSeekDeltaMs,
+            scrubPreviewBitmap = if (isHorizontalDragging) gesturePreviewBitmap else scrubPreviewBitmap,
             clockText = clockText,
             battery = battery,
             isLandscape = isLandscape,
@@ -558,8 +577,23 @@ fun VideoPlayerScreen(
             onSkipPrev = onSkipPrev,
             onSkipNext = onSkipNext,
             onStepFrame = onStepFrame,
-            onScrubChange = { isScrubbing = true; scrubPosMs = it; bumpInteraction() },
-            onScrubFinish = { isScrubbing = false; onSeekTo(scrubPosMs.toLong()) },
+            onScrubChange = { nextPos ->
+                if (!isScrubbing) {
+                    resumeAfterScrub = playbackState.isPlaying
+                    if (playbackState.isPlaying) player.pause()
+                }
+                isScrubbing = true
+                scrubPosMs = nextPos
+                bumpInteraction()
+            },
+            onScrubFinish = {
+                val shouldResume = resumeAfterScrub
+                val target = scrubPosMs.toLong()
+                resumeAfterScrub = false
+                isScrubbing = false
+                onSeekTo(target)
+                if (shouldResume) player.play()
+            },
             onToggleRemainingTime = { onUpdateSettings { it.copy(showRemainingTime = !it.showRemainingTime) }; bumpInteraction() },
             onCycleRepeat = onCycleRepeat,
             onEnterPip = onEnterPip,

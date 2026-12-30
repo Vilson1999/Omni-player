@@ -342,9 +342,17 @@ class PlaybackController(
                 settings.preferFfmpegAudio != currentSettings.preferFfmpegAudio ||
                 settings.decoderFallback != currentSettings.decoderFallback ||
                 settings.asyncCodecQueueing != currentSettings.asyncCodecQueueing ||
-                settings.audioOffload != currentSettings.audioOffload
+                settings.audioOffload != currentSettings.audioOffload ||
+                settings.bufferProfile != currentSettings.bufferProfile ||
+                settings.floatAudioOutput != currentSettings.floatAudioOutput ||
+                settings.frameRateMatching != currentSettings.frameRateMatching ||
+                settings.hardwareTunneling != currentSettings.hardwareTunneling ||
+                settings.tsNonIdrRecovery != currentSettings.tsNonIdrRecovery ||
+                settings.pauseOnHeadsetUnplug != currentSettings.pauseOnHeadsetUnplug
 
         val prevDefaultAudioDelay = currentSettings.defaultAudioDelayMs
+        val prevAudioLang = currentSettings.preferredAudioLanguage
+        val prevSubLang = currentSettings.preferredSubtitleLanguage
         currentSettings = settings
         player.skipSilenceEnabled = settings.skipSilence
         player.setSeekParameters(
@@ -354,6 +362,12 @@ class PlaybackController(
         if (settings.defaultAudioDelayMs != prevDefaultAudioDelay && _state.value.currentItem == null) {
             syncOffsets.audioDelayMs = settings.defaultAudioDelayMs
             _state.update { it.copy(audioDelayMs = settings.defaultAudioDelayMs) }
+        }
+        if (settings.preferredAudioLanguage != prevAudioLang || settings.preferredSubtitleLanguage != prevSubLang) {
+            val builder = player.trackSelectionParameters.buildUpon()
+            builder.setPreferredAudioLanguage(settings.preferredAudioLanguage.code.ifBlank { null })
+            builder.setPreferredTextLanguage(settings.preferredSubtitleLanguage.code.ifBlank { null })
+            player.trackSelectionParameters = builder.build()
         }
 
         if (needsRebuild && _state.value.currentItem != null) {
@@ -369,6 +383,7 @@ class PlaybackController(
     }
 
     private fun tryNextDecoderFallback(reason: String): Boolean {
+        if (!currentSettings.decoderFallback) return false
         val prev = activeDecoderMode
         val next = DecoderFallbackChain.nextFallback(prev) ?: return false
         if (next in attemptedDecoderModes) return false
@@ -483,8 +498,8 @@ class PlaybackController(
         lastVideoDecoderHw = null
         lastAudioDecoderName = "—"
 
-        // Always start every playback with HW decoder first -> auto-fallback HW+SW -> SW
-        val initialMode = DecoderFallbackChain.initialMode()
+        // Start with the user's preferred decoder mode (defaults to HW) -> auto-fallback HW+SW -> SW
+        val initialMode = currentSettings.decoderMode
         attemptedDecoderModes.clear()
         attemptedDecoderModes.add(initialMode)
         if (activeDecoderMode != initialMode) {
@@ -562,7 +577,7 @@ class PlaybackController(
 
     fun seekTo(positionMs: Long) {
         val seekParams = if (currentSettings.fastKeyframeSeek) {
-            SeekParameters.CLOSEST_SYNC
+            SeekParameters.PREVIOUS_SYNC
         } else {
             SeekParameters.EXACT
         }

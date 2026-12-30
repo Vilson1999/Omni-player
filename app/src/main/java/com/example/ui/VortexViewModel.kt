@@ -33,6 +33,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 class VortexViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as VortexApp
@@ -40,38 +44,41 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
     val settingsStore = app.settingsStore
     val playback = app.playbackController
 
-    val settings: StateFlow<AppSettings> = settingsStore.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+    private val settingsMutex = Mutex()
+    @Volatile
+    private var isSettingsLoaded = false
+    private val _settings = MutableStateFlow(AppSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     val vaultSecurity: StateFlow<VaultSecurityState> = settingsStore.vaultSecurityFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, VaultSecurityState())
 
-    val videos: StateFlow<List<MediaItemEntity>> = repository.publicVideos
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val _videos = MutableStateFlow<List<MediaItemEntity>>(emptyList())
+    val videos: StateFlow<List<MediaItemEntity>> = _videos.asStateFlow()
 
-    val audioTracks: StateFlow<List<MediaItemEntity>> = repository.publicAudio
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val _audioTracks = MutableStateFlow<List<MediaItemEntity>>(emptyList())
+    val audioTracks: StateFlow<List<MediaItemEntity>> = _audioTracks.asStateFlow()
 
     val vaultItems: StateFlow<List<MediaItemEntity>> = repository.vaultItems
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val lastPlayedPublic: StateFlow<MediaItemEntity?> = repository.lastPlayedPublic
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val playlists: StateFlow<List<PlaylistEntity>> = repository.playlists
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val allPlaylistEntries: StateFlow<List<PlaylistEntryEntity>> = repository.allPlaylistEntries
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val linkedFolders: StateFlow<List<LinkedFolderEntity>> = repository.linkedFolders
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val vaultCount: StateFlow<Int> = repository.vaultCount
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     val vaultBytes: StateFlow<Long> = repository.vaultBytes
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0L)
 
     val playbackState: StateFlow<PlaybackUiState> = playback.state
 
@@ -110,24 +117,63 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
     val toast = _toast.asSharedFlow()
 
     init {
+        // Warm UI instantly from disk cache before Room emits
+        viewModelScope.launch(Dispatchers.IO) {
+            val cachedVideos = repository.loadCachedVideos()
+            if (_videos.value.isEmpty() && cachedVideos.isNotEmpty()) {
+                _videos.value = cachedVideos
+            }
+            val cachedAudio = repository.loadCachedAudio()
+            if (_audioTracks.value.isEmpty() && cachedAudio.isNotEmpty()) {
+                _audioTracks.value = cachedAudio
+            }
+        }
         viewModelScope.launch {
-            settings.collect { s ->
-                playback.applySettings(s)
-                if (!s.performanceModeAutoApplied && ramProfile.recommendedLite) {
-                    settingsStore.saveSettings(
-                        s.copy(
-                            performanceMode = PerformanceMode.LITE,
-                            performanceModeAutoApplied = true,
-                            gridView = false,
-                        )
-                    )
-                    _toast.emit("Lite Mode enabled (${ramProfile.label} detected)")
-                } else if (!s.performanceModeAutoApplied) {
-                    settingsStore.saveSettings(s.copy(performanceModeAutoApplied = true))
+            repository.publicVideos.collect { list ->
+                _videos.value = list
+                if (list.isNotEmpty()) {
+                    app.appScope.launch { repository.saveCachedVideos(list) }
                 }
-                if (!didAutoScan && s.autoScanOnLaunch && MediaPermissionsHelper.inspect(app).hasAnyMediaAccess) {
+            }
+        }
+        viewModelScope.launch {
+            repository.publicAudio.collect { list ->
+                _audioTracks.value = list
+                if (list.isNotEmpty()) {
+                    app.appScope.launch { repository.saveCachedAudio(list) }
+                }
+            }
+        }
+        // Collect directly from DataStore so initial default AppSettings() never overwrites saved settings
+        viewModelScope.launch {
+            settingsStore.settingsFlow.collect { s ->
+                val effective = if (!isSettingsLoaded) {
+                    isSettingsLoaded = true
+                    if (!s.performanceModeAutoApplied) {
+                        val next = s.copy(
+                            performanceMode = if (ramProfile.recommendedLite) PerformanceMode.LITE else PerformanceMode.NORMAL,
+                            performanceModeAutoApplied = true,
+                            gridView = if (ramProfile.recommendedLite) false else s.gridView,
+                            asyncCodecQueueing = !ramProfile.recommendedLite,
+                        )
+                        app.appScope.launch {
+                            settingsMutex.withLock { settingsStore.saveSettings(next) }
+                        }
+                        if (ramProfile.recommendedLite) {
+                            _toast.emit("Lite Mode enabled (${ramProfile.label} detected)")
+                        }
+                        next
+                    } else {
+                        s
+                    }
+                } else {
+                    s
+                }
+                _settings.value = effective
+                playback.applySettings(effective)
+                if (!didAutoScan && MediaPermissionsHelper.inspect(app).hasAnyMediaAccess) {
                     didAutoScan = true
-                    scanAllDeviceMedia(silent = true)
+                    scanAllDeviceMedia(silent = true, overrideSettings = effective)
                 }
             }
         }
@@ -138,7 +184,8 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
         if (_isScanning.value) return
         val s = overrideSettings ?: settings.value
         viewModelScope.launch {
-            _isScanning.value = true
+            val showIndicator = !silent || (_videos.value.isEmpty() && _audioTracks.value.isEmpty())
+            if (showIndicator) _isScanning.value = true
             val summary = runCatching {
                 app.mediaScanner.scanAll(
                     showHidden = s.showHiddenFilesAndFolders,
@@ -146,7 +193,7 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }.getOrDefault(ScanSummary())
             _lastScanSummary.value = summary
-            _isScanning.value = false
+            if (showIndicator) _isScanning.value = false
             if (!silent) {
                 val msg = if (summary.totalFound == 0) {
                     if (MediaPermissionsHelper.inspect(app).hasAnyMediaAccess) {
@@ -191,25 +238,38 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        val next = transform(settings.value)
-        viewModelScope.launch {
-            settingsStore.saveSettings(next)
+        val next = transform(_settings.value)
+        _settings.value = next
+        playback.applySettings(next)
+        app.appScope.launch {
+            settingsMutex.withLock {
+                settingsStore.saveSettings(next)
+            }
         }
     }
 
     fun resetSettings() {
         viewModelScope.launch {
-            settingsStore.resetSettingsPreservingPin()
+            settingsMutex.withLock {
+                settingsStore.resetSettingsPreservingPin()
+            }
             _toast.emit("Settings reset to defaults")
         }
     }
 
     fun saveStateOnExit() {
         playback.saveCurrentPositionNow()
-        viewModelScope.launch {
-            settingsStore.saveSettings(settings.value)
+        if (isSettingsLoaded) {
+            val snapshot = _settings.value
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(450L) {
+                    settingsMutex.withLock {
+                        settingsStore.saveSettings(snapshot)
+                    }
+                }
+            }
         }
-        if (settings.value.vaultAutoLockOnExit) {
+        if (_settings.value.vaultAutoLockOnExit) {
             _vaultUnlocked.value = false
         }
     }
@@ -331,10 +391,16 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
         queue: List<MediaItemEntity> = if (item.isPrivateVault) vaultItems.value else videos.value,
         startFromBeginning: Boolean = false,
     ) {
+        if (item.mediaKind == MediaKind.AUDIO) {
+            val audioQueue = queue.filter { it.mediaKind == MediaKind.AUDIO }.ifEmpty { listOf(item) }
+            openAudio(item, audioQueue)
+            return
+        }
         if (!item.isPrivateVault) {
             updateSettings { it.copy(lastVideoId = item.id) }
         }
-        playback.playMedia(item, queue = queue, asAudioOnly = false, startFromBeginning = startFromBeginning)
+        val videoQueue = queue.filter { it.mediaKind != MediaKind.AUDIO }.ifEmpty { listOf(item) }
+        playback.playMedia(item, queue = videoQueue, asAudioOnly = false, startFromBeginning = startFromBeginning)
         _isVideoPlayerOpen.value = true
         _isAudioSheetOpen.value = false
     }
@@ -353,7 +419,7 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
         if (keepAudioPlaying) {
             playback.switchToAudioMode()
         } else {
-            playback.player.pause()
+            playback.stopAndClear()
         }
         _isVideoPlayerOpen.value = false
     }

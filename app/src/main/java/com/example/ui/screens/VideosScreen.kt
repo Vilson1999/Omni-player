@@ -6,8 +6,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,7 +59,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
@@ -97,6 +99,7 @@ import com.example.data.AppSettings
 import com.example.data.LibraryViewMode
 import com.example.data.LinkedFolderEntity
 import com.example.data.MediaItemEntity
+import com.example.data.MediaKind
 import com.example.data.MediaListSorter
 import com.example.data.MediaPermissionsHelper
 import com.example.data.MediaSortField
@@ -144,6 +147,7 @@ fun VideosScreen(
     onTogglePerformanceMode: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenCodecSettings: () -> Unit,
+    onOpenVault: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -207,22 +211,35 @@ fun VideosScreen(
 
     val query = searchQuery.trim()
 
-    val sortedAllVideos = remember(videos, settings.sortField, settings.sortAscending) {
-        MediaListSorter.sort(videos, settings.sortField, settings.sortAscending)
+    val visibleVideos = remember(videos, settings.excludedFolderNames, settings.minVideoDurationSec) {
+        val excluded = settings.excludedFolderNames.map { it.trim().lowercase(Locale.US) }.toSet()
+        val minMs = settings.minVideoDurationSec.coerceAtLeast(0) * 1000L
+        videos.filter { item ->
+            val folder = item.folderName.ifBlank { "Internal" }.trim().lowercase(Locale.US)
+            val excludedMatch = excluded.isNotEmpty() && folder in excluded
+            val tooShort = minMs > 0L && item.durationMs in 1L until minMs
+            !excludedMatch && !tooShort
+        }
+    }
+
+    val sortedAllVideos = remember(visibleVideos, settings.sortField, settings.sortAscending) {
+        MediaListSorter.sort(visibleVideos, settings.sortField, settings.sortAscending)
     }
 
     val folderGroups = remember(
-        videos,
+        visibleVideos,
         linkedFolders,
+        settings.excludedFolderNames,
         settings.viewMode,
         settings.sortField,
         settings.sortAscending,
         query,
     ) {
-        val byFolder = videos.groupBy { it.folderName.ifBlank { "Internal" } }.toMutableMap()
+        val excluded = settings.excludedFolderNames.map { it.trim().lowercase(Locale.US) }.toSet()
+        val byFolder = visibleVideos.groupBy { it.folderName.ifBlank { "Internal" } }.toMutableMap()
         if (settings.viewMode == LibraryViewMode.ALL_FOLDERS) {
             linkedFolders.forEach { linked ->
-                if (!byFolder.containsKey(linked.displayName)) {
+                if (!byFolder.containsKey(linked.displayName) && linked.displayName.trim().lowercase(Locale.US) !in excluded) {
                     byFolder[linked.displayName] = emptyList()
                 }
             }
@@ -251,9 +268,9 @@ fun VideosScreen(
         if (settings.sortAscending) ordered else ordered.reversed()
     }
 
-    val folderVideos = remember(selectedFolderName, videos, query, settings.sortField, settings.sortAscending) {
+    val folderVideos = remember(selectedFolderName, visibleVideos, query, settings.sortField, settings.sortAscending) {
         val name = selectedFolderName ?: return@remember emptyList()
-        val list = videos.filter {
+        val list = visibleVideos.filter {
             it.folderName.ifBlank { "Internal" } == name &&
                 (query.isEmpty() || it.title.contains(query, ignoreCase = true) || it.containerExt.contains(query, ignoreCase = true))
         }
@@ -269,14 +286,30 @@ fun VideosScreen(
         }
     }
 
-    val fabTargetQueue = when {
-        selectedFolderName != null -> folderVideos
-        else -> sortedAllVideos
+    val recentVideo = remember(lastPlayed, visibleVideos) {
+        when {
+            lastPlayed != null &&
+                !lastPlayed.isPrivateVault &&
+                lastPlayed.lastPlayedAt > 0L &&
+                lastPlayed.mediaKind == MediaKind.VIDEO -> lastPlayed
+            else -> visibleVideos
+                .filter { it.lastPlayedAt > 0L && !it.isPrivateVault && it.mediaKind == MediaKind.VIDEO }
+                .maxByOrNull { it.lastPlayedAt }
+        }
     }
-    val fabResumeItem = when {
-        selectedFolderName != null -> folderVideos.firstOrNull()
-        lastPlayed != null && !lastPlayed.isPrivateVault -> lastPlayed
-        else -> sortedAllVideos.firstOrNull()
+    val recentFolderName = remember(recentVideo, folderGroups) {
+        recentVideo?.folderName?.ifBlank { "Internal" }
+            ?: folderGroups.filter { it.lastPlayedAt > 0L }.maxByOrNull { it.lastPlayedAt }?.name
+    }
+    val fabResumeItem = if (selectedFolderName == null) recentVideo else null
+    val fabTargetQueue = remember(fabResumeItem, sortedAllVideos) {
+        if (fabResumeItem != null) {
+            val targetFolder = fabResumeItem.folderName.ifBlank { "Internal" }
+            sortedAllVideos.filter { it.folderName.ifBlank { "Internal" } == targetFolder }
+                .ifEmpty { sortedAllVideos }
+        } else {
+            sortedAllVideos
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -350,15 +383,46 @@ fun VideosScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
+                        .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "VortexPlay",
-                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                    )
+                    val brandInteraction = remember { MutableInteractionSource() }
+                    @OptIn(ExperimentalFoundationApi::class)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .combinedClickable(
+                                interactionSource = brandInteraction,
+                                indication = null,
+                                onClick = {},
+                                onDoubleClick = onOpenVault,
+                            )
+                            .testTag("home_player_icon_brand"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "VortexPlay",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Text(
+                            text = "VortexPlay",
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     // 1. Search
                     IconButton(
                         onClick = {
@@ -449,14 +513,6 @@ fun VideosScreen(
                                 onClick = {
                                     overflowExpanded = false
                                     onOpenCodecSettings()
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Rounded.Tune, null) },
-                                text = { Text("Performance: ${if (settings.isLiteMode) "Lite" else "Normal"}") },
-                                onClick = {
-                                    overflowExpanded = false
-                                    onTogglePerformanceMode()
                                 },
                             )
                             DropdownMenuItem(
@@ -585,15 +641,16 @@ fun VideosScreen(
 
                 settings.gridView -> {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 148.dp),
+                        columns = GridCells.Fixed(settings.gridColumns.coerceIn(2, 4)),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 140.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (settings.compactLibraryCards) 8.dp else 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (settings.compactLibraryCards) 8.dp else 12.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         items(folderGroups, key = { it.name }) { folder ->
                             FolderGridCard(
                                 folder = folder,
+                                isRecentFolder = folder.name.equals(recentFolderName, ignoreCase = true),
                                 onClick = { selectedFolderName = folder.name },
                             )
                         }
@@ -609,6 +666,7 @@ fun VideosScreen(
                         items(folderGroups, key = { it.name }) { folder ->
                             FolderListRow(
                                 folder = folder,
+                                isRecentFolder = folder.name.equals(recentFolderName, ignoreCase = true),
                                 onClick = { selectedFolderName = folder.name },
                             )
                         }
@@ -669,8 +727,24 @@ fun VideosScreen(
 @Composable
 private fun FolderListRow(
     folder: VideoFolderGroup,
+    isRecentFolder: Boolean,
     onClick: () -> Unit,
 ) {
+    val folderIconTint = if (isRecentFolder) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+    }
+    val badgeIconTint = if (isRecentFolder) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+    }
+    val titleColor = if (isRecentFolder) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -684,7 +758,7 @@ private fun FolderListRow(
             Icon(
                 imageVector = Icons.Rounded.Folder,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                tint = folderIconTint,
                 modifier = Modifier
                     .size(58.dp)
                     .align(Alignment.CenterStart),
@@ -693,7 +767,7 @@ private fun FolderListRow(
                 Icon(
                     imageVector = Icons.Rounded.CameraAlt,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    tint = badgeIconTint,
                     modifier = Modifier
                         .size(21.dp)
                         .align(Alignment.Center)
@@ -721,8 +795,10 @@ private fun FolderListRow(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(
                 text = folder.name,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = if (isRecentFolder) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -745,8 +821,24 @@ private fun FolderListRow(
 @Composable
 private fun FolderGridCard(
     folder: VideoFolderGroup,
+    isRecentFolder: Boolean,
     onClick: () -> Unit,
 ) {
+    val folderIconTint = if (isRecentFolder) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+    }
+    val badgeIconTint = if (isRecentFolder) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+    }
+    val titleColor = if (isRecentFolder) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
@@ -765,14 +857,14 @@ private fun FolderGridCard(
                 Icon(
                     imageVector = Icons.Rounded.Folder,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    tint = folderIconTint,
                     modifier = Modifier.size(56.dp),
                 )
                 if (folder.name.equals("Camera", ignoreCase = true)) {
                     Icon(
                         imageVector = Icons.Rounded.CameraAlt,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        tint = badgeIconTint,
                         modifier = Modifier
                             .size(20.dp)
                             .offset(y = 4.dp),
@@ -781,7 +873,10 @@ private fun FolderGridCard(
             }
             Text(
                 text = folder.name,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = if (isRecentFolder) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -842,10 +937,10 @@ private fun VideoCollectionContent(
         }
     } else if (settings.gridView) {
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 164.dp),
+            columns = GridCells.Fixed(settings.gridColumns.coerceIn(2, 4)),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 140.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (settings.compactLibraryCards) 8.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (settings.compactLibraryCards) 10.dp else 14.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             items(items, key = { it.id }) { item ->
@@ -885,7 +980,6 @@ private fun VideoCollectionContent(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FlowVideoListRow(
     item: MediaItemEntity,
@@ -899,22 +993,22 @@ private fun FlowVideoListRow(
     onDelete: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val chips = remember(item, settings) { buildMetadataChips(item, settings) }
+    val singleRowMeta = remember(item) { buildSingleRowVideoMeta(item) }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onPlay)
-            .padding(vertical = 6.dp)
+            .padding(vertical = if (settings.compactLibraryCards) 3.dp else 6.dp)
             .testTag("video_row_${item.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (settings.fieldThumbnail) {
             Box(
                 modifier = Modifier
-                    .width(120.dp)
-                    .height(68.dp),
+                    .width(if (settings.compactLibraryCards) 92.dp else 108.dp)
+                    .height(if (settings.compactLibraryCards) 52.dp else 62.dp),
             ) {
                 MediaThumbnail(item = item, aspectRatioValue = 16f / 9f, cornerRadius = 8.dp)
                 if (settings.fieldLength && settings.displayLengthOverThumbnail && item.durationMs > 0L) {
@@ -945,12 +1039,12 @@ private fun FlowVideoListRow(
                     )
                 }
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
         }
 
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 text = item.title,
@@ -959,30 +1053,26 @@ private fun FlowVideoListRow(
                     lineHeight = 18.sp,
                 ),
                 color = if (item.lastPlayedAt > 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 3,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (chips.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+            if (singleRowMeta.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    chips.forEach { chipText ->
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        ) {
-                            Text(
-                                text = chipText,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                            )
-                        }
-                    }
+                    Text(
+                        text = singleRowMeta,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.8.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -1166,6 +1256,31 @@ private fun buildMetadataChips(item: MediaItemEntity, settings: AppSettings): Li
     }
     if (settings.fieldFrameRate && item.videoCodec.isNotBlank()) {
         add(item.videoCodec)
+    }
+}
+
+private fun buildSingleRowVideoMeta(item: MediaItemEntity): String = buildList {
+    if (item.resolutionBadge.isNotBlank()) add(item.resolutionBadge)
+    if (item.durationMs > 0L) add(formatDuration(item.durationMs))
+    if (item.addedAt > 0L) add(DateFormat.format("d MMM", Date(item.addedAt)).toString())
+    val sz = formatFileSize(item.sizeBytes)
+    if (sz.isNotBlank()) add(sz)
+    val codec = shortVideoCodecLabel(item)
+    if (codec.isNotBlank()) add(codec)
+}.joinToString(" • ")
+
+private fun shortVideoCodecLabel(item: MediaItemEntity): String {
+    val raw = item.videoCodec.trim()
+    if (raw.isEmpty()) return item.containerExt.uppercase(Locale.US)
+    val lower = raw.lowercase(Locale.US)
+    return when {
+        "hevc" in lower || "265" in lower -> "HEVC"
+        "avc" in lower || "264" in lower -> "H.264"
+        "av01" in lower || "av1" in lower -> "AV1"
+        "vp9" in lower -> "VP9"
+        "vp8" in lower -> "VP8"
+        "mpeg" in lower -> "MPEG"
+        else -> raw.substringBefore('/').substringBefore(' ').trim().uppercase(Locale.US)
     }
 }
 

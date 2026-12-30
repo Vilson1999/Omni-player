@@ -149,6 +149,72 @@ enum class EqPreset(val label: String, val gainsMb: List<Int>) {
     CUSTOM("Custom", listOf(0, 0, 0, 0, 0)),
 }
 
+enum class BufferProfile(
+    val label: String,
+    val subtitle: String,
+    val minBufferMs: Int,
+    val maxBufferMs: Int,
+    val backBufferMs: Int,
+    val targetBufferMb: Int,
+) {
+    AUTO("Auto", "Follows Normal / Lite RAM profile", 15_000, 45_000, 15_000, 48),
+    LOW_RAM("Low RAM", "5–15s • 12 MB cap (2–3 GB devices)", 5_000, 15_000, 5_000, 12),
+    BALANCED("Balanced", "15–45s • 48 MB cap (smooth HD/4K)", 15_000, 45_000, 15_000, 48),
+    ULTRA_4K("4K Ultra", "30–90s • 96 MB cap (high-bitrate MKV)", 30_000, 90_000, 20_000, 96),
+}
+
+enum class CornerRadiusPreset(
+    val label: String,
+    val smallDp: Int,
+    val mediumDp: Int,
+    val largeDp: Int,
+    val extraLargeDp: Int,
+) {
+    COMPACT("Compact", 8, 12, 16, 20),
+    DEFAULT("Default", 12, 18, 24, 30),
+    ROUNDED("Rounded", 16, 24, 30, 36),
+    PILL("Soft Pill", 20, 28, 34, 40),
+}
+
+enum class FontScalePreset(val label: String, val scale: Float) {
+    SMALL("Small", 0.90f),
+    DEFAULT("Default", 1.00f),
+    LARGE("Large", 1.12f),
+    XLARGE("Extra Large", 1.24f),
+}
+
+enum class GlobalMotionStyle(val label: String, val speedMultiplier: Float) {
+    SMOOTH("Smooth", 1.0f),
+    EXPRESSIVE("Expressive", 1.15f),
+    SNAPPY("Snappy", 0.65f),
+    REDUCED("Reduced", 0.0f),
+}
+
+enum class AlbumArtStyle(val label: String) {
+    ROUNDED("Rounded"),
+    SQUARE("Sharp"),
+    VINYL("Vinyl Disc"),
+}
+
+enum class PreferredLanguage(val code: String, val label: String) {
+    AUTO("", "Auto"),
+    EN("en", "English"),
+    HI("hi", "Hindi"),
+    JA("ja", "Japanese"),
+    ES("es", "Spanish"),
+    FR("fr", "French"),
+    DE("de", "German"),
+    KO("ko", "Korean"),
+}
+
+enum class MusicStartTab(val index: Int, val label: String) {
+    SONGS(0, "Songs"),
+    ALBUMS(1, "Albums"),
+    ARTISTS(2, "Artists"),
+    PLAYLISTS(3, "Playlists"),
+    FOLDERS(4, "Folders"),
+}
+
 @Entity(tableName = "media_items")
 data class MediaItemEntity(
     @PrimaryKey val id: String,
@@ -318,6 +384,50 @@ data class AppSettings(
     val showHiddenFilesAndFolders: Boolean = true,
     val recognizeNoMedia: Boolean = false,
     val autoScanOnLaunch: Boolean = true,
+    // Extended Customization: Home & Library
+    val startTabRoute: String = BottomBarConfig.TAB_VIDEOS,
+    val gridColumns: Int = 2,
+    val compactLibraryCards: Boolean = false,
+    val showMiniPlayerOnHome: Boolean = true,
+    // Theme, Colour & Surface
+    val cornerRadiusPreset: CornerRadiusPreset = CornerRadiusPreset.DEFAULT,
+    val fontScalePreset: FontScalePreset = FontScalePreset.DEFAULT,
+    val highContrastBorders: Boolean = false,
+    val uiBlurStrengthDp: Int = 20,
+    // Animations & Motion
+    val globalMotionStyle: GlobalMotionStyle = GlobalMotionStyle.SMOOTH,
+    val animateAudioWaveform: Boolean = true,
+    val animateBottomNavIcons: Boolean = true,
+    val hapticFeedbackEnabled: Boolean = true,
+    // Video Player Extras
+    val autoRotateToVideo: Boolean = true,
+    val showSeekPreviewThumbnails: Boolean = true,
+    val pauseOnExitVideo: Boolean = true,
+    val invertGestureSides: Boolean = false,
+    // Music Player
+    val musicStartTab: MusicStartTab = MusicStartTab.SONGS,
+    val albumArtStyle: AlbumArtStyle = AlbumArtStyle.ROUNDED,
+    val musicShowCodecBadge: Boolean = true,
+    val musicShowWaveBars: Boolean = true,
+    val gaplessAudioPlayback: Boolean = true,
+    val musicShowLyricsToggle: Boolean = true,
+    val pauseOnHeadsetUnplug: Boolean = true,
+    // Audio, Subtitles & Languages
+    val floatAudioOutput: Boolean = true,
+    val preferredAudioLanguage: PreferredLanguage = PreferredLanguage.AUTO,
+    val preferredSubtitleLanguage: PreferredLanguage = PreferredLanguage.AUTO,
+    val subtitleBoldText: Boolean = false,
+    val subtitleBottomMarginFraction: Float = 0.08f,
+    // Codec Engine Optimizations
+    val bufferProfile: BufferProfile = BufferProfile.AUTO,
+    val frameRateMatching: Boolean = true,
+    val hardwareTunneling: Boolean = false,
+    val tsNonIdrRecovery: Boolean = true,
+    // Storage & Folder Filtering
+    val excludedFolderNames: List<String> = emptyList(),
+    val minVideoDurationSec: Int = 0,
+    val minAudioDurationSec: Int = 0,
+    val rescanOnResume: Boolean = false,
 ) {
     val isLiteMode: Boolean get() = performanceMode == PerformanceMode.LITE
 }

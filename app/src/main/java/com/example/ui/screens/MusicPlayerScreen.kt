@@ -77,10 +77,13 @@ import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.VortexApp
+import com.example.data.AlbumArtStyle
 import com.example.data.AppSettings
+import com.example.data.GlobalMotionStyle
 import com.example.data.MediaItemEntity
 import com.example.data.formatDuration
 import com.example.playback.PlaybackUiState
+import com.example.ui.components.AnimatedAudioWaveBars
 import com.example.ui.components.EqualizerBottomSheet
 import com.example.ui.theme.TechMonoStyle
 import com.example.ui.theme.TimecodeMonoStyle
@@ -221,7 +224,7 @@ fun MusicPlayerScreen(
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.primary,
                         )
-                        if (codecSubtitle.isNotBlank()) {
+                        if (settings.musicShowCodecBadge && codecSubtitle.isNotBlank()) {
                             Text(
                                 text = codecSubtitle,
                                 style = TechMonoStyle,
@@ -245,11 +248,18 @@ fun MusicPlayerScreen(
 
                 Spacer(Modifier.weight(0.6f))
 
-                // Lite flat album art surface (zero heavy shadow/blur)
+                val artShape = when (settings.albumArtStyle) {
+                    AlbumArtStyle.ROUNDED -> RoundedCornerShape(24.dp)
+                    AlbumArtStyle.SQUARE -> RoundedCornerShape(4.dp)
+                    AlbumArtStyle.VINYL -> CircleShape
+                }
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
+                    shape = artShape,
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    border = BorderStroke(
+                        if (settings.albumArtStyle == AlbumArtStyle.VINYL) 3.dp else 1.dp,
+                        if (settings.albumArtStyle == AlbumArtStyle.VINYL) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
+                    ),
                     tonalElevation = 0.dp,
                     shadowElevation = 0.dp,
                     modifier = Modifier
@@ -257,29 +267,41 @@ fun MusicPlayerScreen(
                         .widthIn(max = 280.dp)
                         .aspectRatio(1f),
                 ) {
-                    if (thumbFile != null || previewPainter != null) {
-                        AsyncImage(
-                            model = thumbFile ?: R.drawable.img_audio_artwork,
-                            contentDescription = item.title,
-                            imageLoader = imageLoader,
-                            placeholder = previewPainter,
-                            error = previewPainter,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (thumbFile != null || previewPainter != null) {
+                            AsyncImage(
+                                model = thumbFile ?: R.drawable.img_audio_artwork,
                                 contentDescription = item.title,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(72.dp),
+                                imageLoader = imageLoader,
+                                placeholder = previewPainter,
+                                error = previewPainter,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = item.title,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(72.dp),
+                                )
+                            }
+                        }
+                        if (settings.albumArtStyle == AlbumArtStyle.VINYL) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.background,
+                                border = BorderStroke(2.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .align(Alignment.Center),
+                            ) {}
                         }
                     }
                 }
@@ -309,18 +331,29 @@ fun MusicPlayerScreen(
 
                 Spacer(Modifier.height(8.dp))
 
-                // Subtle background playback note
-                Text(
-                    text = if (playbackState.isPlaying) "Plays in background when minimized" else "Paused",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (playbackState.isPlaying) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-
-                Spacer(Modifier.height(16.dp))
+                if (settings.musicShowWaveBars) {
+                    AnimatedAudioWaveBars(
+                        isPlaying = playbackState.isPlaying,
+                        liteMode = settings.isLiteMode ||
+                            !settings.animateAudioWaveform ||
+                            settings.globalMotionStyle == GlobalMotionStyle.REDUCED,
+                        modifier = Modifier
+                            .fillMaxWidth(0.7f)
+                            .height(26.dp),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                } else {
+                    Text(
+                        text = if (playbackState.isPlaying) "Plays in background when minimized" else "Paused",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (playbackState.isPlaying) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
 
                 // Seekbar + Timecodes
                 Slider(

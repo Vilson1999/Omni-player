@@ -101,6 +101,7 @@ internal fun VideoPlayerGestureLayer(
                 settings.gestureControls,
                 settings.gestureBrightness,
                 settings.gestureVolume,
+                settings.invertGestureSides,
                 settings.maxVolumeBoostPercent,
                 edgeMarginPx,
             ) {
@@ -111,7 +112,9 @@ internal fun VideoPlayerGestureLayer(
                         ignoreDrag = latestZoomScale > 1.05f ||
                             isWithinSystemEdgeMargin(startOffset.x, size.width.toFloat(), edgeMarginPx)
                         if (!ignoreDrag) {
-                            if (startOffset.x < size.width * 0.5f) onBrightnessDragStart()
+                            val isLeft = startOffset.x < size.width * 0.5f
+                            val isBrightnessSide = if (settings.invertGestureSides) !isLeft else isLeft
+                            if (isBrightnessSide) onBrightnessDragStart()
                             else onVolumeDragStart()
                         }
                     },
@@ -120,9 +123,10 @@ internal fun VideoPlayerGestureLayer(
                 ) { change, dragAmount ->
                     if (ignoreDrag) return@detectVerticalDragGestures
                     val isLeft = change.position.x < size.width * 0.5f
+                    val isBrightnessSide = if (settings.invertGestureSides) !isLeft else isLeft
                     val delta = -dragAmount / (size.height * 0.65f)
-                    if (isLeft && settings.gestureBrightness) onBrightnessDelta(delta)
-                    else if (!isLeft && settings.gestureVolume) onVolumeDelta(delta)
+                    if (isBrightnessSide && settings.gestureBrightness) onBrightnessDelta(delta)
+                    else if (!isBrightnessSide && settings.gestureVolume) onVolumeDelta(delta)
                 }
             }
             .pointerInput(

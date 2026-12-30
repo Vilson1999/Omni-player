@@ -10,6 +10,8 @@ import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -19,7 +21,9 @@ class MediaRepository(
     private val context: Context,
     private val dao: VortexDao,
 ) {
-    private val thumbsDir: File = File(context.filesDir, "thumbnails").apply { mkdirs() }
+    val thumbsDir: File = File(context.filesDir, "thumbnails").apply { mkdirs() }
+    private val videoCacheFile: File = File(context.cacheDir, "media_cache_videos.json")
+    private val audioCacheFile: File = File(context.cacheDir, "media_cache_audio.json")
     private val isLowRamDevice: Boolean = RamDetector.inspect(context).recommendedLite
     private val vaultDir: File = File(context.filesDir, "vault").apply {
         mkdirs()
@@ -35,6 +39,22 @@ class MediaRepository(
     val linkedFolders: Flow<List<LinkedFolderEntity>> = dao.observeLinkedFolders()
     val vaultCount: Flow<Int> = dao.observeVaultCount()
     val vaultBytes: Flow<Long> = dao.observeVaultBytes()
+
+    suspend fun loadCachedVideos(): List<MediaItemEntity> = withContext(Dispatchers.IO) {
+        readMediaCache(videoCacheFile)
+    }
+
+    suspend fun loadCachedAudio(): List<MediaItemEntity> = withContext(Dispatchers.IO) {
+        readMediaCache(audioCacheFile)
+    }
+
+    suspend fun saveCachedVideos(items: List<MediaItemEntity>) = withContext(Dispatchers.IO) {
+        writeMediaCache(videoCacheFile, items)
+    }
+
+    suspend fun saveCachedAudio(items: List<MediaItemEntity>) = withContext(Dispatchers.IO) {
+        writeMediaCache(audioCacheFile, items)
+    }
 
     fun observeBookmarks(mediaId: String): Flow<List<BookmarkEntity>> = dao.observeBookmarksForMedia(mediaId)
     fun observePlaylistItems(playlistId: String): Flow<List<MediaItemEntity>> = dao.observePlaylistItems(playlistId)
@@ -350,6 +370,86 @@ class MediaRepository(
 
     suspend fun clearThumbnailCache() = withContext(Dispatchers.IO) {
         thumbsDir.listFiles()?.forEach { it.delete() }
+        runCatching { videoCacheFile.delete() }
+        runCatching { audioCacheFile.delete() }
+    }
+
+    private fun writeMediaCache(file: File, items: List<MediaItemEntity>) {
+        runCatching {
+            val arr = JSONArray()
+            items.forEach { item ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", item.id)
+                        put("title", item.title)
+                        put("uriString", item.uriString)
+                        put("kind", item.kind)
+                        put("folderName", item.folderName)
+                        put("mimeType", item.mimeType)
+                        put("containerExt", item.containerExt)
+                        put("videoCodec", item.videoCodec)
+                        put("audioCodec", item.audioCodec)
+                        put("durationMs", item.durationMs)
+                        put("sizeBytes", item.sizeBytes)
+                        put("width", item.width)
+                        put("height", item.height)
+                        put("artist", item.artist)
+                        put("album", item.album)
+                        put("thumbnailPath", item.thumbnailPath ?: JSONObject.NULL)
+                        put("subtitleUriString", item.subtitleUriString ?: JSONObject.NULL)
+                        put("subtitleDelayMs", item.subtitleDelayMs)
+                        put("lastPositionMs", item.lastPositionMs)
+                        put("lastPlayedAt", item.lastPlayedAt)
+                        put("addedAt", item.addedAt)
+                        put("isFavorite", item.isFavorite)
+                    },
+                )
+            }
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(arr.toString())
+            tmp.renameTo(file)
+        }
+    }
+
+    private fun readMediaCache(file: File): List<MediaItemEntity> {
+        if (!file.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(file.readText())
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    val uri = o.optString("uriString")
+                    if (id.isBlank() || uri.isBlank()) continue
+                    add(
+                        MediaItemEntity(
+                            id = id,
+                            title = o.optString("title", "Media"),
+                            uriString = uri,
+                            kind = o.optString("kind", MediaKind.VIDEO.name),
+                            folderName = o.optString("folderName", "Internal"),
+                            mimeType = o.optString("mimeType", ""),
+                            containerExt = o.optString("containerExt", ""),
+                            videoCodec = o.optString("videoCodec", ""),
+                            audioCodec = o.optString("audioCodec", ""),
+                            durationMs = o.optLong("durationMs", 0L),
+                            sizeBytes = o.optLong("sizeBytes", 0L),
+                            width = o.optInt("width", 0),
+                            height = o.optInt("height", 0),
+                            artist = o.optString("artist", ""),
+                            album = o.optString("album", ""),
+                            thumbnailPath = o.optString("thumbnailPath").takeIf { it.isNotBlank() && it != "null" },
+                            subtitleUriString = o.optString("subtitleUriString").takeIf { it.isNotBlank() && it != "null" },
+                            subtitleDelayMs = o.optLong("subtitleDelayMs", 0L),
+                            lastPositionMs = o.optLong("lastPositionMs", 0L),
+                            lastPlayedAt = o.optLong("lastPlayedAt", 0L),
+                            addedAt = o.optLong("addedAt", 0L),
+                            isFavorite = o.optBoolean("isFavorite", false),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun tryPersistPermission(uri: Uri) {

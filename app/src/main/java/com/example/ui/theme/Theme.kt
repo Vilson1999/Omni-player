@@ -14,8 +14,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.example.data.ColorPalettePreset
+import com.example.data.CornerRadiusPreset
+import com.example.data.FontScalePreset
 import com.example.ui.components.LocalVortexExpressive
 import com.example.ui.components.LocalVortexUiBlur
 
@@ -134,6 +138,16 @@ val VortexExpressiveShapes = Shapes(
     extraLarge = RoundedCornerShape(36.dp),
 )
 
+private fun buildShapesForPreset(preset: CornerRadiusPreset, expressive: Boolean): Shapes {
+    val boost = if (expressive && preset != CornerRadiusPreset.PILL) 2 else 0
+    return Shapes(
+        small = RoundedCornerShape((preset.smallDp + boost).dp),
+        medium = RoundedCornerShape((preset.mediumDp + boost).dp),
+        large = RoundedCornerShape((preset.largeDp + boost).dp),
+        extraLarge = RoundedCornerShape((preset.extraLargeDp + boost).dp),
+    )
+}
+
 @Composable
 fun VortexPlayTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -142,6 +156,9 @@ fun VortexPlayTheme(
     dynamicColor: Boolean = false,
     material3Expressive: Boolean = false,
     uiBlurEnabled: Boolean = false,
+    cornerRadiusPreset: CornerRadiusPreset = CornerRadiusPreset.DEFAULT,
+    fontScalePreset: FontScalePreset = FontScalePreset.DEFAULT,
+    highContrastBorders: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val baseScheme = when {
@@ -163,7 +180,7 @@ fun VortexPlayTheme(
         else -> buildLightPalette(colorPalette)
     }
 
-    val colorScheme = if (material3Expressive) {
+    val expressiveScheme = if (material3Expressive) {
         baseScheme.copy(
             primaryContainer = tintColor(baseScheme.primaryContainer, baseScheme.primary, if (darkTheme) 0.24f else 0.16f),
             secondaryContainer = tintColor(baseScheme.surfaceContainerHigh, baseScheme.secondary, if (darkTheme) 0.28f else 0.20f),
@@ -175,14 +192,30 @@ fun VortexPlayTheme(
         baseScheme
     }
 
+    val colorScheme = if (highContrastBorders) {
+        expressiveScheme.copy(
+            outline = if (darkTheme) expressiveScheme.primary.copy(alpha = 0.65f) else expressiveScheme.onSurface.copy(alpha = 0.55f),
+            outlineVariant = if (darkTheme) expressiveScheme.onSurface.copy(alpha = 0.35f) else expressiveScheme.onSurface.copy(alpha = 0.28f),
+        )
+    } else {
+        expressiveScheme
+    }
+
+    val currentDensity = LocalDensity.current
+    val scaledDensity = Density(
+        density = currentDensity.density,
+        fontScale = (currentDensity.fontScale * fontScalePreset.scale).coerceIn(0.75f, 1.6f),
+    )
+
     CompositionLocalProvider(
         LocalVortexExpressive provides material3Expressive,
         LocalVortexUiBlur provides uiBlurEnabled,
+        LocalDensity provides scaledDensity,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = if (material3Expressive) ExpressiveTypography else Typography,
-            shapes = if (material3Expressive) VortexExpressiveShapes else VortexShapes,
+            shapes = buildShapesForPreset(cornerRadiusPreset, material3Expressive),
             content = content,
         )
     }

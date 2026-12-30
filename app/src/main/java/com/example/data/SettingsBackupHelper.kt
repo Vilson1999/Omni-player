@@ -16,7 +16,7 @@ object SettingsBackupHelper {
     fun encodeSettingsJson(s: AppSettings): String {
         val json = JSONObject().apply {
             put("app", "VortexPlay")
-            put("version", 2)
+            put("version", 3)
             put("themeMode", s.themeMode.name)
             put("amoledBlack", s.amoledBlack)
             put("colorPalette", s.colorPalette.name)
@@ -90,6 +90,42 @@ object SettingsBackupHelper {
             put("showHiddenFilesAndFolders", s.showHiddenFilesAndFolders)
             put("recognizeNoMedia", s.recognizeNoMedia)
             put("autoScanOnLaunch", s.autoScanOnLaunch)
+            put("startTabRoute", s.startTabRoute)
+            put("gridColumns", s.gridColumns)
+            put("compactLibraryCards", s.compactLibraryCards)
+            put("showMiniPlayerOnHome", s.showMiniPlayerOnHome)
+            put("cornerRadiusPreset", s.cornerRadiusPreset.name)
+            put("fontScalePreset", s.fontScalePreset.name)
+            put("highContrastBorders", s.highContrastBorders)
+            put("uiBlurStrengthDp", s.uiBlurStrengthDp)
+            put("globalMotionStyle", s.globalMotionStyle.name)
+            put("animateAudioWaveform", s.animateAudioWaveform)
+            put("animateBottomNavIcons", s.animateBottomNavIcons)
+            put("hapticFeedbackEnabled", s.hapticFeedbackEnabled)
+            put("autoRotateToVideo", s.autoRotateToVideo)
+            put("showSeekPreviewThumbnails", s.showSeekPreviewThumbnails)
+            put("pauseOnExitVideo", s.pauseOnExitVideo)
+            put("invertGestureSides", s.invertGestureSides)
+            put("musicStartTab", s.musicStartTab.name)
+            put("albumArtStyle", s.albumArtStyle.name)
+            put("musicShowCodecBadge", s.musicShowCodecBadge)
+            put("musicShowWaveBars", s.musicShowWaveBars)
+            put("gaplessAudioPlayback", s.gaplessAudioPlayback)
+            put("musicShowLyricsToggle", s.musicShowLyricsToggle)
+            put("pauseOnHeadsetUnplug", s.pauseOnHeadsetUnplug)
+            put("floatAudioOutput", s.floatAudioOutput)
+            put("preferredAudioLanguage", s.preferredAudioLanguage.name)
+            put("preferredSubtitleLanguage", s.preferredSubtitleLanguage.name)
+            put("subtitleBoldText", s.subtitleBoldText)
+            put("subtitleBottomMarginFraction", s.subtitleBottomMarginFraction.toDouble())
+            put("bufferProfile", s.bufferProfile.name)
+            put("frameRateMatching", s.frameRateMatching)
+            put("hardwareTunneling", s.hardwareTunneling)
+            put("tsNonIdrRecovery", s.tsNonIdrRecovery)
+            put("excludedFolderNames", JSONArray(s.excludedFolderNames))
+            put("minVideoDurationSec", s.minVideoDurationSec)
+            put("minAudioDurationSec", s.minAudioDurationSec)
+            put("rescanOnResume", s.rescanOnResume)
         }
         return json.toString(2)
     }
@@ -109,6 +145,11 @@ object SettingsBackupHelper {
         val tabs = if (tabsArr != null && tabsArr.length() > 0) {
             BottomBarConfig.sanitize(List(tabsArr.length()) { i -> tabsArr.optString(i) })
         } else base.bottomBarTabs
+
+        val excludedArr = j.optJSONArray("excludedFolderNames")
+        val excludedFolders = if (excludedArr != null) {
+            List(excludedArr.length()) { i -> excludedArr.optString(i).trim() }.filter { it.isNotEmpty() }.distinct()
+        } else base.excludedFolderNames
 
         base.copy(
             themeMode = enumOr(j.optString("themeMode"), base.themeMode),
@@ -184,6 +225,42 @@ object SettingsBackupHelper {
             showHiddenFilesAndFolders = j.optBoolean("showHiddenFilesAndFolders", base.showHiddenFilesAndFolders),
             recognizeNoMedia = j.optBoolean("recognizeNoMedia", base.recognizeNoMedia),
             autoScanOnLaunch = j.optBoolean("autoScanOnLaunch", base.autoScanOnLaunch),
+            startTabRoute = j.optString("startTabRoute", base.startTabRoute).takeIf { it in BottomBarConfig.ALL_TABS } ?: base.startTabRoute,
+            gridColumns = j.optInt("gridColumns", base.gridColumns).coerceIn(2, 4),
+            compactLibraryCards = j.optBoolean("compactLibraryCards", base.compactLibraryCards),
+            showMiniPlayerOnHome = j.optBoolean("showMiniPlayerOnHome", base.showMiniPlayerOnHome),
+            cornerRadiusPreset = enumOr(j.optString("cornerRadiusPreset"), base.cornerRadiusPreset),
+            fontScalePreset = enumOr(j.optString("fontScalePreset"), base.fontScalePreset),
+            highContrastBorders = j.optBoolean("highContrastBorders", base.highContrastBorders),
+            uiBlurStrengthDp = j.optInt("uiBlurStrengthDp", base.uiBlurStrengthDp).coerceIn(8, 32),
+            globalMotionStyle = enumOr(j.optString("globalMotionStyle"), base.globalMotionStyle),
+            animateAudioWaveform = j.optBoolean("animateAudioWaveform", base.animateAudioWaveform),
+            animateBottomNavIcons = j.optBoolean("animateBottomNavIcons", base.animateBottomNavIcons),
+            hapticFeedbackEnabled = j.optBoolean("hapticFeedbackEnabled", base.hapticFeedbackEnabled),
+            autoRotateToVideo = j.optBoolean("autoRotateToVideo", base.autoRotateToVideo),
+            showSeekPreviewThumbnails = j.optBoolean("showSeekPreviewThumbnails", base.showSeekPreviewThumbnails),
+            pauseOnExitVideo = j.optBoolean("pauseOnExitVideo", base.pauseOnExitVideo),
+            invertGestureSides = j.optBoolean("invertGestureSides", base.invertGestureSides),
+            musicStartTab = enumOr(j.optString("musicStartTab"), base.musicStartTab),
+            albumArtStyle = enumOr(j.optString("albumArtStyle"), base.albumArtStyle),
+            musicShowCodecBadge = j.optBoolean("musicShowCodecBadge", base.musicShowCodecBadge),
+            musicShowWaveBars = j.optBoolean("musicShowWaveBars", base.musicShowWaveBars),
+            gaplessAudioPlayback = j.optBoolean("gaplessAudioPlayback", base.gaplessAudioPlayback),
+            musicShowLyricsToggle = j.optBoolean("musicShowLyricsToggle", base.musicShowLyricsToggle),
+            pauseOnHeadsetUnplug = j.optBoolean("pauseOnHeadsetUnplug", base.pauseOnHeadsetUnplug),
+            floatAudioOutput = j.optBoolean("floatAudioOutput", base.floatAudioOutput),
+            preferredAudioLanguage = enumOr(j.optString("preferredAudioLanguage"), base.preferredAudioLanguage),
+            preferredSubtitleLanguage = enumOr(j.optString("preferredSubtitleLanguage"), base.preferredSubtitleLanguage),
+            subtitleBoldText = j.optBoolean("subtitleBoldText", base.subtitleBoldText),
+            subtitleBottomMarginFraction = j.optDouble("subtitleBottomMarginFraction", base.subtitleBottomMarginFraction.toDouble()).toFloat().coerceIn(0.04f, 0.28f),
+            bufferProfile = enumOr(j.optString("bufferProfile"), base.bufferProfile),
+            frameRateMatching = j.optBoolean("frameRateMatching", base.frameRateMatching),
+            hardwareTunneling = j.optBoolean("hardwareTunneling", base.hardwareTunneling),
+            tsNonIdrRecovery = j.optBoolean("tsNonIdrRecovery", base.tsNonIdrRecovery),
+            excludedFolderNames = excludedFolders,
+            minVideoDurationSec = j.optInt("minVideoDurationSec", base.minVideoDurationSec).coerceIn(0, 600),
+            minAudioDurationSec = j.optInt("minAudioDurationSec", base.minAudioDurationSec).coerceIn(0, 600),
+            rescanOnResume = j.optBoolean("rescanOnResume", base.rescanOnResume),
         )
     }.getOrNull()
 

@@ -288,70 +288,7 @@ internal fun BoxScope.VideoPlayerHudOverlays(
         }
     }
 
-    // Bottom Progress Bar for Horizontal Gesture Seek (with cached thumbnail preview)
-    AnimatedVisibility(
-        visible = hudMode == HudMode.SEEK,
-        enter = fadeIn(),
-        exit = fadeOut(),
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
-            .navigationBarsPadding()
-            .displayCutoutPadding()
-            .padding(horizontal = 18.dp, vertical = 18.dp),
-    ) {
-        val sign = if (hudSeekDeltaMs >= 0) "+" else "-"
-        val progress = (hudSeekTargetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-        Column(
-            modifier = Modifier.fillMaxWidth().testTag("gesture_seek_progressbar"),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            gesturePreviewBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color.Black.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, themePrimary.copy(alpha = 0.65f)),
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                ) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "Gesture seek preview frame",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .width(136.dp)
-                            .height(76.dp)
-                            .clip(RoundedCornerShape(10.dp)),
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "${formatDuration(hudSeekTargetMs)}  ($sign${formatDuration(kotlin.math.abs(hudSeekDeltaMs))})",
-                    style = TimecodeMonoStyle.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White,
-                )
-                Text(
-                    text = formatDuration(durationMs),
-                    style = TimecodeMonoStyle,
-                    color = Color.White.copy(alpha = 0.8f),
-                )
-            }
-            LinearProgressIndicator(
-                progress = { progress },
-                color = themePrimary,
-                trackColor = Color.White.copy(alpha = 0.30f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(50)),
-            )
-        }
-    }
+    // Horizontal swipe seeking now reuses the default bottom progressbar inside VideoPlayerControlsOverlay.
 
     // Compact Center Zoom / Aspect Indicator
     AnimatedVisibility(
