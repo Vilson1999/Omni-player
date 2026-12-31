@@ -453,37 +453,61 @@ class VortexViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // Private Space / Vault
+    // Private Space / Vault (in-place rename only — files stay in their original folder)
     fun importToVault(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             _isImporting.value = true
-            var count = 0
+            var successCount = 0
+            var needsAllFiles = false
+            var lastError: String? = null
             uris.forEach { uri ->
-                if (repository.importIntoPrivateVault(uri) != null) count++
+                when (val result = repository.importIntoPrivateVault(uri)) {
+                    is com.example.data.VaultOperationResult.Success -> successCount++
+                    com.example.data.VaultOperationResult.NeedsAllFilesAccess -> needsAllFiles = true
+                    is com.example.data.VaultOperationResult.Failed -> lastError = result.reason
+                }
             }
             _isImporting.value = false
-            _toast.emit("Secured $count item${if (count == 1) "" else "s"} in Private Space")
+            when {
+                successCount > 0 && needsAllFiles -> _toast.emit(
+                    "Hidden $successCount item${if (successCount == 1) "" else "s"}; grant All Files Access for remaining files",
+                )
+                successCount > 0 -> _toast.emit(
+                    "Hidden $successCount item${if (successCount == 1) "" else "s"} in place",
+                )
+                needsAllFiles -> _toast.emit(
+                    "Grant All Files Access to rename files in place",
+                )
+                else -> _toast.emit(lastError ?: "Could not rename file in place")
+            }
         }
     }
 
     fun moveToVault(item: MediaItemEntity) {
         viewModelScope.launch {
             _isImporting.value = true
-            val moved = repository.moveExistingToPrivateVault(item)
+            val result = repository.moveExistingToPrivateVault(item)
             _isImporting.value = false
-            if (moved != null) {
-                _toast.emit("Moved to Private Space")
-            } else {
-                _toast.emit("Could not copy file into Vault")
+            when (result) {
+                is com.example.data.VaultOperationResult.Success -> _toast.emit("Hidden in Private Space")
+                com.example.data.VaultOperationResult.NeedsAllFilesAccess -> _toast.emit(
+                    "Grant All Files Access to rename files in place",
+                )
+                is com.example.data.VaultOperationResult.Failed -> _toast.emit(result.reason)
             }
         }
     }
 
     fun restoreFromVault(item: MediaItemEntity) {
         viewModelScope.launch {
-            repository.restoreVaultItemToPublic(item)
-            _toast.emit("Restored to public library")
+            when (val result = repository.restoreVaultItemToPublic(item)) {
+                is com.example.data.VaultOperationResult.Success -> _toast.emit("Restored original filename")
+                com.example.data.VaultOperationResult.NeedsAllFilesAccess -> _toast.emit(
+                    "Grant All Files Access to restore filename",
+                )
+                is com.example.data.VaultOperationResult.Failed -> _toast.emit(result.reason)
+            }
         }
     }
 

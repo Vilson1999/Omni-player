@@ -15,8 +15,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -118,6 +120,7 @@ internal fun batteryIconFor(snapshot: BatterySnapshot): ImageVector = when {
 
 internal fun currentClockText(): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun VideoPlayerControlsOverlay(
     visible: Boolean,
@@ -132,8 +135,9 @@ internal fun VideoPlayerControlsOverlay(
     scrubPreviewBitmap: Bitmap?,
     clockText: String,
     battery: BatterySnapshot,
-    isLandscape: Boolean,
+    isRotatedFromOriginal: Boolean,
     aspectRatioMode: AspectRatioMode,
+    isCustomSizeActive: Boolean = false,
     themePrimary: Color,
     boostAmber: Color,
     onClose: () -> Unit,
@@ -151,6 +155,7 @@ internal fun VideoPlayerControlsOverlay(
     onEnterPip: () -> Unit,
     onRotate: () -> Unit,
     onCycleAspect: () -> Unit,
+    onOpenResizeList: () -> Unit,
     onBumpInteraction: () -> Unit,
 ) {
     val effectiveAnim = when {
@@ -364,11 +369,78 @@ internal fun VideoPlayerControlsOverlay(
                 }
 
                 if (!isHorizontalSeeking) {
-                    // Transport Row directly below progressbar
+                    // Utility Row above bottom transport controls
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = onLock) {
+                                Icon(Icons.Rounded.Lock, contentDescription = "Lock screen", tint = Color.White)
+                            }
+                            IconButton(onClick = { onToggleMute(); onBumpInteraction() }) {
+                                Icon(
+                                    imageVector = if (playbackState.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = if (playbackState.isMuted) "Unmute" else "Mute",
+                                    tint = if (playbackState.isMuted) boostAmber else Color.White,
+                                )
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!isCompact) {
+                                IconButton(onClick = { onCycleRepeat(); onBumpInteraction() }) {
+                                    Icon(
+                                        imageVector = if (playbackState.repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                        contentDescription = "Repeat mode",
+                                        tint = if (playbackState.repeatMode != Player.REPEAT_MODE_OFF) themePrimary else Color.White,
+                                    )
+                                }
+                            }
+                            IconButton(onClick = onEnterPip) {
+                                Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Picture in picture", tint = Color.White)
+                            }
+                            IconButton(
+                                onClick = onRotate,
+                                modifier = Modifier.testTag("player_rotate_button"),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ScreenRotation,
+                                    contentDescription = if (isRotatedFromOriginal) "Return to original orientation" else "Rotate screen",
+                                    tint = if (isRotatedFromOriginal) themePrimary else Color.White,
+                                )
+                            }
+                            // Tap to cycle aspect ratio; long-press to open video size list (+ Custom)
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .combinedClickable(
+                                        onClick = onCycleAspect,
+                                        onLongClick = {
+                                            onOpenResizeList()
+                                            onBumpInteraction()
+                                        },
+                                    )
+                                    .testTag("player_resize_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.AspectRatio,
+                                    contentDescription = "Video size (${if (isCustomSizeActive) "Custom" else aspectRatioMode.label}). Long press for options.",
+                                    tint = if (aspectRatioMode != AspectRatioMode.FIT || isCustomSizeActive) themePrimary else Color.White,
+                                )
+                            }
+                        }
+                    }
+
+                    // Bottom Transport Row (Previous, Play/Pause, Next at very bottom of player screen)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 2.dp, bottom = 2.dp),
+                            .padding(top = 2.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -403,7 +475,7 @@ internal fun VideoPlayerControlsOverlay(
                             border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.35f)),
                             modifier = Modifier
                                 .padding(horizontal = if (isCompact) 14.dp else 22.dp)
-                                .size(52.dp)
+                                .size(54.dp)
                                 .testTag("player_play_pause_button"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -436,55 +508,6 @@ internal fun VideoPlayerControlsOverlay(
                                     contentDescription = "Next frame",
                                     tint = Color.White.copy(0.85f),
                                     modifier = Modifier.size(28.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    // Bottom Utility Row (Speed changer moved to 3-dot Options menu)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = onLock) {
-                                Icon(Icons.Rounded.Lock, contentDescription = "Lock screen", tint = Color.White)
-                            }
-                            IconButton(onClick = { onToggleMute(); onBumpInteraction() }) {
-                                Icon(
-                                    imageVector = if (playbackState.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                    contentDescription = if (playbackState.isMuted) "Unmute" else "Mute",
-                                    tint = if (playbackState.isMuted) boostAmber else Color.White,
-                                )
-                            }
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (!isCompact) {
-                                IconButton(onClick = { onCycleRepeat(); onBumpInteraction() }) {
-                                    Icon(
-                                        imageVector = if (playbackState.repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                                        contentDescription = "Repeat mode",
-                                        tint = if (playbackState.repeatMode != Player.REPEAT_MODE_OFF) themePrimary else Color.White,
-                                    )
-                                }
-                            }
-                            IconButton(onClick = onEnterPip) {
-                                Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Picture in picture", tint = Color.White)
-                            }
-                            IconButton(onClick = onRotate) {
-                                Icon(
-                                    Icons.Rounded.ScreenRotation,
-                                    contentDescription = "Rotate screen",
-                                    tint = if (isLandscape) themePrimary else Color.White,
-                                )
-                            }
-                            IconButton(onClick = onCycleAspect) {
-                                Icon(
-                                    Icons.Rounded.AspectRatio,
-                                    contentDescription = "Aspect ratio (${aspectRatioMode.label})",
-                                    tint = if (aspectRatioMode != AspectRatioMode.FIT) themePrimary else Color.White,
                                 )
                             }
                         }

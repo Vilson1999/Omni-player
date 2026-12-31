@@ -241,6 +241,8 @@ data class MediaItemEntity(
     val isFavorite: Boolean = false,
     val isPrivateVault: Boolean = false,
     val vaultFilePath: String? = null,
+    val originalFileName: String? = null,
+    val originalFolderName: String? = null,
 ) {
     val mediaKind: MediaKind
         get() = runCatching { MediaKind.valueOf(kind) }.getOrDefault(MediaKind.VIDEO)

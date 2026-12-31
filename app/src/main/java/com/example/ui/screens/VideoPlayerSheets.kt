@@ -111,6 +111,8 @@ internal enum class PlayerPopup {
     DISPLAY,
     SLEEP,
     QUEUE,
+    RESIZE_LIST,
+    CUSTOM_RESIZE,
 }
 
 /**
@@ -272,6 +274,9 @@ internal fun PlayerPopupsHost(
     settings: AppSettings,
     bookmarks: List<BookmarkEntity>,
     aspectRatioMode: AspectRatioMode,
+    customScaleX: Float = 1f,
+    customScaleY: Float = 1f,
+    isResizeLinked: Boolean = true,
     zoomScale: Float,
     isMirrored: Boolean,
     nightDimStrength: Float,
@@ -300,6 +305,9 @@ internal fun PlayerPopupsHost(
     onAddBookmark: (Long, String) -> Unit,
     onDeleteBookmark: (String) -> Unit,
     onAspectRatioChange: (AspectRatioMode) -> Unit,
+    onCustomResizeStep: (ResizeArrowDirection) -> Unit = {},
+    onToggleResizeLink: () -> Unit = {},
+    onResetCustomResize: () -> Unit = {},
     onZoomChange: (Float) -> Unit,
     onMirroredChange: (Boolean) -> Unit,
     onNightDimChange: (Float) -> Unit,
@@ -712,6 +720,30 @@ internal fun PlayerPopupsHost(
             uiBlurEnabled = blur,
             material3Expressive = expressive,
             onUpdateSettings = onUpdateSettings,
+            onDismiss = dismiss,
+        )
+
+        PlayerPopup.RESIZE_LIST -> VideoResizeListPopup(
+            selectedMode = aspectRatioMode,
+            isCustomActive = kotlin.math.abs(customScaleX - 1f) > 0.005f || kotlin.math.abs(customScaleY - 1f) > 0.005f,
+            themePrimary = themePrimary,
+            uiBlurEnabled = blur,
+            material3Expressive = expressive,
+            onSelectMode = { mode ->
+                onAspectRatioChange(mode)
+            },
+            onSelectCustom = { onSelectPopup(PlayerPopup.CUSTOM_RESIZE) },
+            onDismiss = dismiss,
+        )
+
+        PlayerPopup.CUSTOM_RESIZE -> CustomResizeCircularPopup(
+            scaleX = customScaleX,
+            scaleY = customScaleY,
+            linked = isResizeLinked,
+            themePrimary = themePrimary,
+            onStep = onCustomResizeStep,
+            onToggleLink = onToggleResizeLink,
+            onReset = onResetCustomResize,
             onDismiss = dismiss,
         )
     }

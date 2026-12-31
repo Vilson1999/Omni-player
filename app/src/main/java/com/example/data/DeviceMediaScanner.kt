@@ -180,6 +180,7 @@ class DeviceMediaScanner(
             if (child.isDirectory) {
                 walkDirectory(child, showHidden, recognizeNoMedia, depth + 1, existingByUri, existingByPath, out, outPaths)
             } else if (child.isFile) {
+                if (PrivateNameHelper.isPrivateHiddenName(child.name)) continue
                 if (!showHidden && MediaScanPolicy.isHiddenName(child.name)) continue
                 val ext = child.extension.lowercase(Locale.US)
                 val kind = MediaScanPolicy.inferKindFromExtension(ext) ?: continue
@@ -253,6 +254,7 @@ class DeviceMediaScanner(
 
                 while (c.moveToNext()) {
                     val dataPath = c.getString(dataCol).orEmpty()
+                    if (dataPath.isNotBlank() && PrivateNameHelper.isPrivateHiddenName(File(dataPath).name)) continue
                     if (!showHidden && dataPath.isNotBlank() && MediaScanPolicy.isHiddenPath(dataPath)) continue
 
                     val contentUri = ContentUris.withAppendedId(collection, c.getLong(idCol)).toString()
@@ -351,6 +353,7 @@ class DeviceMediaScanner(
 
                 while (c.moveToNext()) {
                     val dataPath = c.getString(dataCol).orEmpty()
+                    if (dataPath.isNotBlank() && PrivateNameHelper.isPrivateHiddenName(File(dataPath).name)) continue
                     if (!showHidden && dataPath.isNotBlank() && MediaScanPolicy.isHiddenPath(dataPath)) continue
 
                     val contentUri = ContentUris.withAppendedId(collection, c.getLong(idCol)).toString()

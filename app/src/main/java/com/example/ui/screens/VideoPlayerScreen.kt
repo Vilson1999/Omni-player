@@ -125,6 +125,9 @@ fun VideoPlayerScreen(
 
     // Video transforms
     var zoomScale by remember { mutableFloatStateOf(1f) }
+    var customScaleX by remember { mutableFloatStateOf(1f) }
+    var customScaleY by remember { mutableFloatStateOf(1f) }
+    var isResizeLinked by remember { mutableStateOf(true) }
     var panOffsetX by remember { mutableFloatStateOf(0f) }
     var panOffsetY by remember { mutableFloatStateOf(0f) }
     var isMirrored by remember { mutableStateOf(false) }
@@ -346,12 +349,19 @@ fun VideoPlayerScreen(
         else -> playbackState.positionMs.coerceIn(0L, durationMs)
     }
     val hasSyncOffset = playbackState.audioDelayMs != 0L || (item?.subtitleDelayMs ?: 0L) != 0L
-    val hasImageAdjust = isMirrored || nightDimStrength > 0f || warmthTintStrength > 0f || kotlin.math.abs(zoomScale - 1f) > 0.03f
+    val isCustomSizeActive = kotlin.math.abs(customScaleX - 1f) > 0.005f || kotlin.math.abs(customScaleY - 1f) > 0.005f
+    val hasImageAdjust = isMirrored || nightDimStrength > 0f || warmthTintStrength > 0f || kotlin.math.abs(zoomScale - 1f) > 0.03f || isCustomSizeActive
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color.Black).clipToBounds()) {
         val isCompact = maxWidth < 520.dp
+        val isCurrentlyLandscape = maxWidth > maxHeight
+        val isRotatedFromOriginal = when (playbackState.videoOrientation) {
+            VideoOrientation.LANDSCAPE -> !isCurrentlyLandscape
+            VideoOrientation.PORTRAIT -> isCurrentlyLandscape
+            VideoOrientation.UNKNOWN -> manualOrientationOverride != null
+        }
 
-        val needsTransform = kotlin.math.abs(zoomScale - 1f) > 0.01f || isMirrored
+        val needsTransform = kotlin.math.abs(zoomScale - 1f) > 0.01f || isMirrored || isCustomSizeActive
         val forcedAspect = when (aspectRatioMode) {
             AspectRatioMode.RATIO_16_9 -> 16f / 9f
             AspectRatioMode.RATIO_4_3 -> 4f / 3f
@@ -365,8 +375,8 @@ fun VideoPlayerScreen(
         }
         val surfaceModifier = if (needsTransform) {
             aspectModifier.graphicsLayer {
-                scaleX = zoomScale * (if (isMirrored) -1f else 1f)
-                scaleY = zoomScale
+                scaleX = zoomScale * customScaleX * (if (isMirrored) -1f else 1f)
+                scaleY = zoomScale * customScaleY
                 translationX = panOffsetX
                 translationY = panOffsetY
             }
@@ -551,9 +561,10 @@ fun VideoPlayerScreen(
             onClose = { onClose(false) },
         )
 
-        // Show default bottom progress bar during horizontal swipe seek
+        // Show default bottom progress bar during horizontal swipe seek; keep video clear during custom resize
         VideoPlayerControlsOverlay(
-            visible = (controlsVisible && !isLocked && !isInPipMode) || (isHorizontalDragging && !isLocked && !isInPipMode),
+            visible = ((controlsVisible && !isLocked && !isInPipMode) || (isHorizontalDragging && !isLocked && !isInPipMode)) &&
+                activePopup != PlayerPopup.CUSTOM_RESIZE,
             item = item,
             playbackState = playbackState,
             settings = settings,
@@ -565,8 +576,9 @@ fun VideoPlayerScreen(
             scrubPreviewBitmap = if (isHorizontalDragging) gesturePreviewBitmap else scrubPreviewBitmap,
             clockText = clockText,
             battery = battery,
-            isLandscape = isLandscape,
+            isRotatedFromOriginal = isRotatedFromOriginal,
             aspectRatioMode = aspectRatioMode,
+            isCustomSizeActive = isCustomSizeActive,
             themePrimary = themePrimary,
             boostAmber = boostAmber,
             onClose = { onClose(false) },
@@ -598,9 +610,10 @@ fun VideoPlayerScreen(
             onCycleRepeat = onCycleRepeat,
             onEnterPip = onEnterPip,
             onRotate = {
-                manualOrientationOverride = !isLandscape
-                isLandscape = !isLandscape
-                activity?.requestedOrientation = if (isLandscape) {
+                val nextLandscape = !isCurrentlyLandscape
+                manualOrientationOverride = nextLandscape
+                isLandscape = nextLandscape
+                activity?.requestedOrientation = if (nextLandscape) {
                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 } else {
                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
@@ -610,6 +623,8 @@ fun VideoPlayerScreen(
             onCycleAspect = {
                 val list = AspectRatioMode.entries
                 aspectRatioMode = list[(list.indexOf(aspectRatioMode) + 1) % list.size]
+                customScaleX = 1f
+                customScaleY = 1f
                 if (aspectRatioMode == AspectRatioMode.FIT) {
                     zoomScale = 1f; panOffsetX = 0f; panOffsetY = 0f
                 }
@@ -617,6 +632,7 @@ fun VideoPlayerScreen(
                 hudVersion++
                 bumpInteraction()
             },
+            onOpenResizeList = { activePopup = PlayerPopup.RESIZE_LIST },
             onBumpInteraction = ::bumpInteraction,
         )
 
@@ -630,6 +646,9 @@ fun VideoPlayerScreen(
                 settings = settings,
                 bookmarks = bookmarks,
                 aspectRatioMode = aspectRatioMode,
+                customScaleX = customScaleX,
+                customScaleY = customScaleY,
+                isResizeLinked = isResizeLinked,
                 zoomScale = zoomScale,
                 isMirrored = isMirrored,
                 nightDimStrength = nightDimStrength,
@@ -659,10 +678,26 @@ fun VideoPlayerScreen(
                 onDeleteBookmark = onDeleteBookmark,
                 onAspectRatioChange = { mode ->
                     aspectRatioMode = mode
+                    customScaleX = 1f
+                    customScaleY = 1f
                     if (mode == AspectRatioMode.FIT) {
                         zoomScale = 1f; panOffsetX = 0f; panOffsetY = 0f
                     }
+                    hudMode = HudMode.ASPECT
+                    hudVersion++
                 },
+                onCustomResizeStep = { dir ->
+                    val (nx, ny) = applyCustomResizeStep(
+                        currentScaleX = customScaleX,
+                        currentScaleY = customScaleY,
+                        direction = dir,
+                        linked = isResizeLinked,
+                    )
+                    customScaleX = nx
+                    customScaleY = ny
+                },
+                onToggleResizeLink = { isResizeLinked = !isResizeLinked },
+                onResetCustomResize = { customScaleX = 1f; customScaleY = 1f },
                 onZoomChange = { z ->
                     zoomScale = z
                     if (z <= 1.02f) { panOffsetX = 0f; panOffsetY = 0f }
@@ -672,7 +707,7 @@ fun VideoPlayerScreen(
                 onWarmthChange = { warmthTintStrength = it },
                 onResetTransform = {
                     isMirrored = false; nightDimStrength = 0f; warmthTintStrength = 0f
-                    zoomScale = 1f; panOffsetX = 0f; panOffsetY = 0f
+                    zoomScale = 1f; customScaleX = 1f; customScaleY = 1f; panOffsetX = 0f; panOffsetY = 0f
                 },
                 onUpdateSettings = onUpdateSettings,
             )

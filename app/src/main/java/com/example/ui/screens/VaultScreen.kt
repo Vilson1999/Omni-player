@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -26,8 +25,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Add
@@ -68,24 +69,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import com.example.R
 import com.example.data.MediaItemEntity
+import com.example.data.MediaPermissionsHelper
 import com.example.data.VaultSecurityState
 import com.example.data.formatDuration
 import com.example.data.formatFileSize
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.components.CodecBadge
 import com.example.ui.components.MediaThumbnail
 import com.example.ui.theme.TechMonoStyle
@@ -158,7 +158,6 @@ private fun VaultPinSetupScreen(
 
     val shake = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    val previewPainter = if (LocalInspectionMode.current) painterResource(R.drawable.img_vault_banner) else null
 
     fun triggerError(msg: String) {
         errorMsg = msg
@@ -197,89 +196,45 @@ private fun VaultPinSetupScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 12.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(144.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f), RoundedCornerShape(24.dp)),
-            ) {
-                val setupContext = androidx.compose.ui.platform.LocalContext.current
-                val setupImageLoader = remember(setupContext) { com.example.VortexApp.getImageLoader(setupContext) }
-                AsyncImage(
-                    model = R.drawable.img_vault_banner,
-                    contentDescription = "Private Space Vault",
-                    imageLoader = setupImageLoader,
-                    placeholder = previewPainter,
-                    error = previewPainter,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)))),
-                )
-                Row(
-                    modifier = Modifier.align(Alignment.BottomStart).padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Rounded.Shield, null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(20.dp))
-                    Text(
-                        if (isChangeMode) "UPDATE 4-DIGIT PIN" else "PRIVATE SPACE SETUP",
-                        style = TechMonoStyle,
-                        color = Color.White,
-                    )
-                }
-            }
+        Text(
+            text = if (step == 0) "Create 4-Digit PIN" else "Confirm Your PIN",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
 
-            Spacer(Modifier.height(22.dp))
-            Text(
-                text = if (step == 0) "Create 4-Digit PIN" else "Confirm Your PIN",
-                style = MaterialTheme.typography.headlineSmall,
+        Spacer(Modifier.height(22.dp))
+        PinDotsRow(
+            filledCount = entered.length,
+            isError = errorMsg != null,
+            modifier = Modifier.offset { IntOffset(shake.value.roundToInt(), 0) },
+        )
+        errorMsg?.let { message ->
+            Spacer(Modifier.height(10.dp))
+            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        if (step == 0) {
+            Spacer(Modifier.height(18.dp))
+            OutlinedTextField(
+                value = hint,
+                onValueChange = { hint = it },
+                label = { Text("Optional PIN hint") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().testTag("vault_hint_input"),
             )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Stored securely with salted PBKDF2-SHA256. Hidden videos stay isolated inside Private Space.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-
-            Spacer(Modifier.height(20.dp))
-            PinDotsRow(
-                filledCount = entered.length,
-                isError = errorMsg != null,
-                modifier = Modifier.offset { IntOffset(shake.value.roundToInt(), 0) },
-            )
-            errorMsg?.let { message ->
-                Spacer(Modifier.height(8.dp))
-                Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-            if (step == 0) {
-                Spacer(Modifier.height(14.dp))
-                OutlinedTextField(
-                    value = hint,
-                    onValueChange = { hint = it },
-                    label = { Text("Optional PIN hint") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("vault_hint_input"),
-                )
-            }
         }
 
+        Spacer(Modifier.height(28.dp))
         NumericPinPad(
             onDigit = ::onDigit,
             onBackspace = { if (entered.isNotEmpty()) entered = entered.dropLast(1) },
             enabled = true,
-            modifier = Modifier.padding(bottom = 84.dp),
+            modifier = Modifier.padding(bottom = 12.dp),
         )
     }
 }
@@ -300,7 +255,6 @@ private fun VaultPinUnlockScreen(
     val context = LocalContext.current
     val shake = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    val previewPainter = if (LocalInspectionMode.current) painterResource(R.drawable.img_vault_banner) else null
 
     val canUseBiometric = remember(biometricEnabled, context) {
         biometricEnabled &&
@@ -365,85 +319,55 @@ private fun VaultPinUnlockScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 12.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(160.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f), RoundedCornerShape(24.dp)),
-            ) {
-                val lockContext = androidx.compose.ui.platform.LocalContext.current
-                val lockImageLoader = remember(lockContext) { com.example.VortexApp.getImageLoader(lockContext) }
-                AsyncImage(
-                    model = R.drawable.img_vault_banner,
-                    contentDescription = "Locked Private Space",
-                    imageLoader = lockImageLoader,
-                    placeholder = previewPainter,
-                    error = previewPainter,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f)))),
-                )
-                Column(modifier = Modifier.align(Alignment.BottomStart).padding(16.dp)) {
-                    Icon(Icons.Rounded.Lock, null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.height(4.dp))
-                    Text("Private Space Locked", style = MaterialTheme.typography.titleLarge, color = Color.White)
-                }
-            }
-
-            Spacer(Modifier.height(26.dp))
+        Text(
+            text = if (lockoutRemainingSec > 0L) "Too many attempts. Wait ${lockoutRemainingSec}s" else "Enter 4-Digit PIN",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (lockoutRemainingSec > 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(22.dp))
+        PinDotsRow(
+            filledCount = entered.length,
+            isError = isError,
+            modifier = Modifier.offset { IntOffset(shake.value.roundToInt(), 0) },
+        )
+        if (isError) {
+            Spacer(Modifier.height(10.dp))
             Text(
-                text = if (lockoutRemainingSec > 0L) "Too many attempts. Wait ${lockoutRemainingSec}s" else "Enter 4-Digit PIN",
-                style = MaterialTheme.typography.headlineSmall,
-                color = if (lockoutRemainingSec > 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground,
+                "Incorrect PIN (${5 - securityState.failedAttempts} attempts left)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
             )
-            Spacer(Modifier.height(18.dp))
-            PinDotsRow(
-                filledCount = entered.length,
-                isError = isError,
-                modifier = Modifier.offset { IntOffset(shake.value.roundToInt(), 0) },
-            )
-            if (isError) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "Incorrect PIN (${5 - securityState.failedAttempts} attempts left)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
+        }
+        if (securityState.recoveryHint.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            TextButton(onClick = { showHint = !showHint }) {
+                Text(if (showHint) "Hint: ${securityState.recoveryHint}" else "Show PIN Hint")
             }
-            if (securityState.recoveryHint.isNotBlank()) {
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = { showHint = !showHint }) {
-                    Text(if (showHint) "Hint: ${securityState.recoveryHint}" else "Show PIN Hint")
-                }
-            }
-            if (canUseBiometric && lockoutRemainingSec == 0L) {
-                Spacer(Modifier.height(4.dp))
-                TextButton(
-                    onClick = ::launchBiometricPrompt,
-                    modifier = Modifier.testTag("vault_biometric_button"),
-                ) {
-                    Icon(Icons.Rounded.Fingerprint, contentDescription = "Unlock with biometrics", modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Use Fingerprint")
-                }
+        }
+        if (canUseBiometric && lockoutRemainingSec == 0L) {
+            Spacer(Modifier.height(4.dp))
+            TextButton(
+                onClick = ::launchBiometricPrompt,
+                modifier = Modifier.testTag("vault_biometric_button"),
+            ) {
+                Icon(Icons.Rounded.Fingerprint, contentDescription = "Unlock with biometrics", modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Use Fingerprint")
             }
         }
 
+        Spacer(Modifier.height(28.dp))
         NumericPinPad(
             onDigit = ::onDigit,
             onBackspace = { if (entered.isNotEmpty()) entered = entered.dropLast(1) },
             enabled = lockoutRemainingSec == 0L,
-            modifier = Modifier.padding(bottom = 84.dp),
+            modifier = Modifier.padding(bottom = 12.dp),
         )
     }
 }
@@ -492,20 +416,20 @@ private fun NumericPinPad(
     )
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         rows.forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 row.forEach { key ->
                     when (key) {
-                        "" -> Spacer(Modifier.size(68.dp))
+                        "" -> Spacer(Modifier.size(64.dp))
                         "DEL" -> Surface(
                             onClick = onBackspace,
                             enabled = enabled,
                             shape = CircleShape,
                             color = Color.Transparent,
-                            modifier = Modifier.size(68.dp).testTag("pin_key_backspace"),
+                            modifier = Modifier.size(64.dp).testTag("pin_key_backspace"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -521,7 +445,7 @@ private fun NumericPinPad(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                            modifier = Modifier.size(68.dp).testTag("pin_key_$key"),
+                            modifier = Modifier.size(64.dp).testTag("pin_key_$key"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
@@ -557,8 +481,22 @@ private fun VaultUnlockedContent(
     var deleteConfirmItem by remember { mutableStateOf<MediaItemEntity?>(null) }
     var showChangePin by remember { mutableStateOf(false) }
 
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(),
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var perms by remember { mutableStateOf(MediaPermissionsHelper.inspect(context)) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                perms = MediaPermissionsHelper.inspect(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Use OpenMultipleDocuments so Android grants real document URIs suitable for in-place renaming
+    val videoDocPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris -> if (uris.isNotEmpty()) onImportToVault(uris) }
 
     val safPicker = rememberLauncherForActivityResult(
@@ -603,12 +541,48 @@ private fun VaultUnlockedContent(
             }
         }
 
+        if (!perms.hasAllFilesAccess) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "Allow All Files Access to rename files in place without moving them.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { MediaPermissionsHelper.openAllFilesAccessSettings(context) },
+                        modifier = Modifier.testTag("vault_grant_all_files_button"),
+                    ) {
+                        Text("Allow")
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Button(
-                onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                onClick = { videoDocPicker.launch(arrayOf("video/*")) },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
                 modifier = Modifier.weight(1f).testTag("vault_add_video_button"),
             ) {
@@ -648,7 +622,7 @@ private fun VaultUnlockedContent(
                 Text("Your Private Space is Empty", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Hidden videos are copied into app-private isolated storage with a .nomedia shield, excluded from galleries and public history.",
+                    "Files stay in their original folder and are only renamed to hidden .private names. Private Space keeps showing their real name.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -691,10 +665,30 @@ private fun VaultUnlockedContent(
                                 modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 0.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (item.containerExt.isNotBlank()) {
-                                        CodecBadge(item.containerExt, accent = MaterialTheme.colorScheme.tertiary)
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = item.originalFileName ?: item.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (item.containerExt.isNotBlank()) {
+                                            CodecBadge(item.containerExt, accent = MaterialTheme.colorScheme.tertiary)
+                                        }
+                                        val folderLabel = item.originalFolderName ?: item.folderName
+                                        if (folderLabel.isNotBlank()) {
+                                            Text(
+                                                text = folderLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                                 Box {
@@ -741,7 +735,7 @@ private fun VaultUnlockedContent(
         AlertDialog(
             onDismissRequest = { deleteConfirmItem = null },
             title = { Text("Delete Permanently?") },
-            text = { Text("This deletes the isolated copy of \"${item.title}\" inside Private Space. This cannot be undone.") },
+            text = { Text("This permanently deletes \"${item.originalFileName ?: item.title}\" from its folder on your device. This cannot be undone.") },
             confirmButton = {
                 Button(
                     onClick = { onDeletePermanently(item); deleteConfirmItem = null },

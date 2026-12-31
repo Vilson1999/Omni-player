@@ -4,8 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -16,6 +18,12 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
+
+sealed class VaultOperationResult {
+    data class Success(val item: MediaItemEntity) : VaultOperationResult()
+    data object NeedsAllFilesAccess : VaultOperationResult()
+    data class Failed(val reason: String) : VaultOperationResult()
+}
 
 class MediaRepository(
     private val context: Context,
@@ -224,91 +232,369 @@ class MediaRepository(
         }
     }
 
-    suspend fun importIntoPrivateVault(uri: Uri, forcedKind: MediaKind? = null): MediaItemEntity? =
+    suspend fun importIntoPrivateVault(uri: Uri, forcedKind: MediaKind? = null): VaultOperationResult =
         withContext(Dispatchers.IO) {
-            val (displayName, _) = queryDisplayNameAndSize(uri)
+            val (displayName, queriedSize) = queryDisplayNameAndSize(uri)
             val mime = context.contentResolver.getType(uri).orEmpty()
             val ext = extractExtension(displayName, uri.toString(), mime).ifBlank { "mp4" }
             val kind = forcedKind ?: inferKind(mime, ext)
             val id = "vault_" + UUID.randomUUID().toString()
-            val destFile = File(vaultDir, "$id.$ext")
+            val hasAllFiles = MediaPermissionsHelper.inspect(context).hasAllFilesAccess
 
-            val copied = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        input.copyTo(output, bufferSize = 64 * 1024)
+            val sourcePath = resolveRealFilePath(uri)
+            if (!sourcePath.isNullOrBlank()) {
+                val sourceFile = File(sourcePath)
+                val parentDir = sourceFile.parentFile
+                if (sourceFile.exists() && parentDir != null) {
+                    val origName = sourceFile.name.ifBlank { displayName }
+                    val origFolder = parentDir.name.ifBlank { "Internal" }
+                    val destFile = if (PrivateNameHelper.isPrivateHiddenName(sourceFile.name)) {
+                        sourceFile
+                    } else {
+                        PrivateNameHelper.generateUniqueHiddenFile(parentDir)
+                    }
+
+                    val renamed = destFile === sourceFile || runCatching { sourceFile.renameTo(destFile) }.getOrDefault(false)
+                    if (renamed) {
+                        if (destFile !== sourceFile) {
+                            removeOldMediaStoreEntry(uri, sourceFile.absolutePath)
+                        }
+                        val destUri = Uri.fromFile(destFile)
+                        val meta = extractMetadata(destUri, kind, id)
+                        val entity = MediaItemEntity(
+                            id = id,
+                            title = cleanTitle(origName),
+                            uriString = destUri.toString(),
+                            kind = kind.name,
+                            folderName = origFolder,
+                            mimeType = mime.ifBlank { meta.mimeType },
+                            containerExt = ext,
+                            videoCodec = meta.videoCodec,
+                            audioCodec = meta.audioCodec,
+                            durationMs = meta.durationMs,
+                            sizeBytes = destFile.length().takeIf { it > 0L } ?: queriedSize,
+                            width = meta.width,
+                            height = meta.height,
+                            artist = meta.artist,
+                            album = meta.album,
+                            thumbnailPath = meta.thumbnailPath,
+                            isPrivateVault = true,
+                            vaultFilePath = destFile.absolutePath,
+                            originalFileName = origName,
+                            originalFolderName = origFolder,
+                        )
+                        dao.upsertMedia(entity)
+                        return@withContext VaultOperationResult.Success(entity)
                     }
                 }
-                destFile.exists() && destFile.length() > 0L
-            }.getOrDefault(false)
-
-            if (!copied) {
-                destFile.delete()
-                return@withContext null
             }
 
-            val destUri = Uri.fromFile(destFile)
-            val meta = extractMetadata(destUri, kind, id)
-            val entity = MediaItemEntity(
-                id = id,
-                title = cleanTitle(displayName),
-                uriString = destUri.toString(),
-                kind = kind.name,
-                folderName = "Private Space",
-                mimeType = mime.ifBlank { meta.mimeType },
-                containerExt = ext,
-                videoCodec = meta.videoCodec,
-                audioCodec = meta.audioCodec,
-                durationMs = meta.durationMs,
-                sizeBytes = destFile.length(),
-                width = meta.width,
-                height = meta.height,
-                artist = meta.artist,
-                album = meta.album,
-                thumbnailPath = meta.thumbnailPath,
-                isPrivateVault = true,
-                vaultFilePath = destFile.absolutePath,
+            // Fallback: try in-place SAF rename (never copies or moves the file)
+            val safResult = tryRenameDocumentInPlace(
+                uri = uri,
+                originalName = displayName,
+                mime = mime,
+                ext = ext,
+                kind = kind,
+                sizeBytes = queriedSize,
+                existingItem = null,
+                newId = id,
             )
-            dao.upsertMedia(entity)
-            entity
+            if (safResult != null) {
+                return@withContext VaultOperationResult.Success(safResult)
+            }
+
+            if (!hasAllFiles) {
+                VaultOperationResult.NeedsAllFilesAccess
+            } else {
+                VaultOperationResult.Failed("Could not rename file in place")
+            }
         }
 
-    suspend fun moveExistingToPrivateVault(item: MediaItemEntity): MediaItemEntity? =
+    suspend fun moveExistingToPrivateVault(item: MediaItemEntity): VaultOperationResult =
         withContext(Dispatchers.IO) {
-            val moved = importIntoPrivateVault(Uri.parse(item.uriString), item.mediaKind)
-            if (moved != null) {
-                dao.deleteMediaById(item.id)
-                item.thumbnailPath?.let { File(it).delete() }
+            val origUri = Uri.parse(item.uriString)
+            val hasAllFiles = MediaPermissionsHelper.inspect(context).hasAllFilesAccess
+            val sourcePath = resolveRealFilePath(origUri)
+
+            if (!sourcePath.isNullOrBlank()) {
+                val sourceFile = File(sourcePath)
+                val parentDir = sourceFile.parentFile
+                if (sourceFile.exists() && parentDir != null) {
+                    val origName = PrivateNameHelper.buildOriginalFileName(
+                        title = item.title,
+                        ext = item.containerExt,
+                        storedOriginalName = sourceFile.name.takeUnless { PrivateNameHelper.isPrivateHiddenName(it) }
+                            ?: item.originalFileName,
+                    )
+                    val origFolder = item.originalFolderName?.takeIf { it.isNotBlank() }
+                        ?: parentDir.name.ifBlank { item.folderName }
+                    val destFile = if (PrivateNameHelper.isPrivateHiddenName(sourceFile.name)) {
+                        sourceFile
+                    } else {
+                        PrivateNameHelper.generateUniqueHiddenFile(parentDir)
+                    }
+
+                    val renamed = destFile === sourceFile || runCatching { sourceFile.renameTo(destFile) }.getOrDefault(false)
+                    if (renamed) {
+                        if (destFile !== sourceFile) {
+                            removeOldMediaStoreEntry(origUri, sourceFile.absolutePath)
+                        }
+                        val destUri = Uri.fromFile(destFile)
+                        val thumb = item.thumbnailPath?.takeIf { File(it).exists() }
+                            ?: extractQuickThumbnail(destUri, item.mediaKind, item.id)
+                        val updated = item.copy(
+                            title = item.title.ifBlank { cleanTitle(origName) },
+                            uriString = destUri.toString(),
+                            folderName = origFolder,
+                            sizeBytes = destFile.length().takeIf { it > 0L } ?: item.sizeBytes,
+                            thumbnailPath = thumb,
+                            isPrivateVault = true,
+                            vaultFilePath = destFile.absolutePath,
+                            originalFileName = origName,
+                            originalFolderName = origFolder,
+                            lastPlayedAt = 0L,
+                        )
+                        dao.upsertMedia(updated)
+                        return@withContext VaultOperationResult.Success(updated)
+                    }
+                }
             }
-            moved
+
+            // Fallback: try in-place SAF rename (never copies or moves the file)
+            val fallbackOrigName = PrivateNameHelper.buildOriginalFileName(
+                title = item.title,
+                ext = item.containerExt,
+                storedOriginalName = item.originalFileName,
+            )
+            val safResult = tryRenameDocumentInPlace(
+                uri = origUri,
+                originalName = fallbackOrigName,
+                mime = item.mimeType,
+                ext = item.containerExt,
+                kind = item.mediaKind,
+                sizeBytes = item.sizeBytes,
+                existingItem = item,
+                newId = item.id,
+            )
+            if (safResult != null) {
+                return@withContext VaultOperationResult.Success(safResult)
+            }
+
+            if (!hasAllFiles) {
+                VaultOperationResult.NeedsAllFilesAccess
+            } else {
+                VaultOperationResult.Failed("Could not rename file in place")
+            }
         }
 
     suspend fun exportVaultItemToUri(item: MediaItemEntity, targetUri: Uri): Boolean =
         withContext(Dispatchers.IO) {
-            val src = item.vaultFilePath?.let { File(it) } ?: return@withContext false
-            if (!src.exists()) return@withContext false
             runCatching {
-                src.inputStream().use { input ->
-                    context.contentResolver.openOutputStream(targetUri)?.use { output ->
-                        input.copyTo(output, bufferSize = 64 * 1024)
+                val srcFile = item.vaultFilePath?.let { File(it) }?.takeIf { it.exists() }
+                if (srcFile != null) {
+                    srcFile.inputStream().use { input ->
+                        context.contentResolver.openOutputStream(targetUri)?.use { output ->
+                            input.copyTo(output, bufferSize = 64 * 1024)
+                        }
                     }
+                } else {
+                    context.contentResolver.openInputStream(Uri.parse(item.uriString))?.use { input ->
+                        context.contentResolver.openOutputStream(targetUri)?.use { output ->
+                            input.copyTo(output, bufferSize = 64 * 1024)
+                        }
+                    } ?: return@runCatching false
                 }
                 true
             }.getOrDefault(false)
         }
 
-    suspend fun restoreVaultItemToPublic(item: MediaItemEntity): Boolean = withContext(Dispatchers.IO) {
-        val restored = item.copy(isPrivateVault = false, folderName = "Restored")
-        dao.upsertMedia(restored)
-        true
+    suspend fun restoreVaultItemToPublic(item: MediaItemEntity): VaultOperationResult = withContext(Dispatchers.IO) {
+        val targetName = PrivateNameHelper.buildOriginalFileName(
+            title = item.title,
+            ext = item.containerExt,
+            storedOriginalName = item.originalFileName,
+        )
+        val hasAllFiles = MediaPermissionsHelper.inspect(context).hasAllFilesAccess
+        val vaultPath = item.vaultFilePath
+
+        if (!vaultPath.isNullOrBlank()) {
+            val hiddenFile = File(vaultPath)
+            // Legacy items copied into app-private filesDir/vault/ still restore gracefully
+            val isLegacyVaultCopy = runCatching {
+                hiddenFile.canonicalPath.startsWith(vaultDir.canonicalPath)
+            }.getOrDefault(false)
+            if (isLegacyVaultCopy) {
+                val restored = item.copy(isPrivateVault = false, folderName = "Restored")
+                dao.upsertMedia(restored)
+                return@withContext VaultOperationResult.Success(restored)
+            }
+
+            if (!hiddenFile.exists()) {
+                return@withContext VaultOperationResult.Failed("Hidden file not found on storage")
+            }
+            val parentDir = hiddenFile.parentFile
+                ?: return@withContext VaultOperationResult.Failed("Parent folder unavailable")
+            val restoredFile = PrivateNameHelper.resolveUniqueRestoreFile(parentDir, targetName)
+            val renamed = runCatching { hiddenFile.renameTo(restoredFile) }.getOrDefault(false)
+            if (!renamed) {
+                return@withContext if (!hasAllFiles) {
+                    VaultOperationResult.NeedsAllFilesAccess
+                } else {
+                    VaultOperationResult.Failed("Could not restore original filename")
+                }
+            }
+            MediaScannerConnection.scanFile(context, arrayOf(restoredFile.absolutePath), null, null)
+            val restored = item.copy(
+                uriString = Uri.fromFile(restoredFile).toString(),
+                folderName = item.originalFolderName?.takeIf { it.isNotBlank() } ?: parentDir.name.ifBlank { "Restored" },
+                isPrivateVault = false,
+                vaultFilePath = null,
+                originalFileName = null,
+                originalFolderName = null,
+            )
+            dao.upsertMedia(restored)
+            return@withContext VaultOperationResult.Success(restored)
+        }
+
+        val uri = Uri.parse(item.uriString)
+        if (uri.scheme == "content" && runCatching { DocumentsContract.isDocumentUri(context, uri) }.getOrDefault(false)) {
+            val renamedUri = runCatching {
+                DocumentsContract.renameDocument(context.contentResolver, uri, targetName)
+            }.getOrNull()
+            if (renamedUri != null) {
+                val restored = item.copy(
+                    uriString = renamedUri.toString(),
+                    folderName = item.originalFolderName?.takeIf { it.isNotBlank() } ?: item.folderName,
+                    isPrivateVault = false,
+                    vaultFilePath = null,
+                    originalFileName = null,
+                    originalFolderName = null,
+                )
+                dao.upsertMedia(restored)
+                return@withContext VaultOperationResult.Success(restored)
+            }
+        }
+
+        if (!hasAllFiles) {
+            VaultOperationResult.NeedsAllFilesAccess
+        } else {
+            VaultOperationResult.Failed("Could not restore original filename")
+        }
     }
 
     suspend fun deleteMedia(item: MediaItemEntity) = withContext(Dispatchers.IO) {
         dao.deleteMediaById(item.id)
         item.thumbnailPath?.let { File(it).delete() }
-        if (item.isPrivateVault && !item.vaultFilePath.isNullOrBlank()) {
-            File(item.vaultFilePath).delete()
+        if (item.isPrivateVault) {
+            if (!item.vaultFilePath.isNullOrBlank()) {
+                val file = File(item.vaultFilePath)
+                if (file.exists()) {
+                    file.delete()
+                    MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
+                }
+            } else {
+                val uri = Uri.parse(item.uriString)
+                if (uri.scheme == "content" && runCatching { DocumentsContract.isDocumentUri(context, uri) }.getOrDefault(false)) {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                }
+            }
         }
+    }
+
+    private fun resolveRealFilePath(uri: Uri): String? {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            return uri.path?.takeIf { it.isNotBlank() }
+        }
+        if (uri.scheme.equals("content", ignoreCase = true)) {
+            PrivateNameHelper.resolvePathFromDocumentUri(uri.toString())?.let { resolved ->
+                if (File(resolved).exists()) return resolved
+            }
+            val queried = runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(MediaStore.MediaColumns.DATA),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    val idx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) {
+                        cursor.getString(idx)
+                    } else null
+                }
+            }.getOrNull()
+            if (!queried.isNullOrBlank() && File(queried).exists()) {
+                return queried
+            }
+        }
+        return null
+    }
+
+    private fun removeOldMediaStoreEntry(origUri: Uri, oldPath: String) {
+        // Safe to remove stale MediaStore row only after sourceFile.renameTo(destFile) succeeded.
+        if (origUri.scheme.equals("content", ignoreCase = true) && origUri.authority.equals(MediaStore.AUTHORITY, ignoreCase = true)) {
+            runCatching { context.contentResolver.delete(origUri, null, null) }
+        }
+        MediaScannerConnection.scanFile(context, arrayOf(oldPath), null, null)
+    }
+
+    private suspend fun tryRenameDocumentInPlace(
+        uri: Uri,
+        originalName: String,
+        mime: String,
+        ext: String,
+        kind: MediaKind,
+        sizeBytes: Long,
+        existingItem: MediaItemEntity?,
+        newId: String,
+    ): MediaItemEntity? {
+        if (!uri.scheme.equals("content", ignoreCase = true)) return null
+        if (!runCatching { DocumentsContract.isDocumentUri(context, uri) }.getOrDefault(false)) return null
+        val hiddenName = PrivateNameHelper.generateHiddenName()
+        val renamedUri = runCatching {
+            DocumentsContract.renameDocument(context.contentResolver, uri, hiddenName)
+        }.getOrNull() ?: return null
+
+        val (actualName, _) = queryDisplayNameAndSize(renamedUri)
+        if (!PrivateNameHelper.isPrivateHiddenName(actualName)) {
+            // Provider refused or modified the dot-filename; avoid leaving a mismatched state
+            runCatching { DocumentsContract.renameDocument(context.contentResolver, renamedUri, originalName) }
+            return null
+        }
+
+        val thumb = existingItem?.thumbnailPath?.takeIf { File(it).exists() }
+            ?: extractMetadata(renamedUri, kind, newId).thumbnailPath
+        val origFolder = existingItem?.originalFolderName?.takeIf { it.isNotBlank() }
+            ?: existingItem?.folderName?.takeIf { it.isNotBlank() }
+            ?: "Device Storage"
+
+        val entity = existingItem?.copy(
+            uriString = renamedUri.toString(),
+            folderName = origFolder,
+            thumbnailPath = thumb,
+            isPrivateVault = true,
+            vaultFilePath = null,
+            originalFileName = originalName,
+            originalFolderName = origFolder,
+            lastPlayedAt = 0L,
+        ) ?: MediaItemEntity(
+            id = newId,
+            title = cleanTitle(originalName),
+            uriString = renamedUri.toString(),
+            kind = kind.name,
+            folderName = origFolder,
+            mimeType = mime,
+            containerExt = ext,
+            sizeBytes = sizeBytes,
+            thumbnailPath = thumb,
+            isPrivateVault = true,
+            vaultFilePath = null,
+            originalFileName = originalName,
+            originalFolderName = origFolder,
+        )
+        dao.upsertMedia(entity)
+        return entity
     }
 
     suspend fun saveProgress(id: String, positionMs: Long, isPrivate: Boolean) {
